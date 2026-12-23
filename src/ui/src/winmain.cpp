@@ -1174,20 +1174,10 @@ void ParseCommandLine(LPSTR cmdLine)
     InitDebug(DEBUGGER_TEXT_MODE);
 #endif
 
-    size = sizeof(FalconDataDirectory);
-    retval = RegOpenKeyEx(HKEY_LOCAL_MACHINE, FALCON_REGISTRY_KEY, 0,
-                          KEY_QUERY_VALUE | KEY_WOW64_32KEY, &theKey);
-
-    size = sizeof(ComIPGetHostIDIndex);
-    retval =
-        RegQueryValueEx(theKey, "HostIDX", 0, &type, (LPBYTE)&value, &size);
-
-    if (retval == ERROR_SUCCESS)
+    if (F4GetRegistryDword("HostIDX", &value))
     {
         ComIPGetHostIDIndex = value;
     }
-
-    retval = RegCloseKey(theKey);
 
     // Parse Command Line
     arg = strtok(cmdLine, " ");
@@ -1444,14 +1434,9 @@ void ParseCommandLine(LPSTR cmdLine)
         } while ((arg = strtok(NULL, " ")) not_eq NULL);
     }
 
-    size = sizeof(FalconDataDirectory);
-    retval = RegOpenKeyEx(HKEY_LOCAL_MACHINE, FALCON_REGISTRY_KEY, 0,
-                          KEY_QUERY_VALUE | KEY_WOW64_32KEY, &theKey);
 #ifdef _WIN32
-    retval = RegQueryValueEx(theKey, "baseDir", 0, &type,
-                             (LPBYTE)&FalconDataDirectory, &size);
-
-    if (retval not_eq ERROR_SUCCESS)
+    if (not F4GetRegistryString("baseDir", FalconDataDirectory,
+                                sizeof(FalconDataDirectory)))
     {
         SimLibPrintMessage("No Registry Variable\n");
         strcpy(FalconDataDirectory, "./");
@@ -1483,18 +1468,16 @@ void ParseCommandLine(LPSTR cmdLine)
     }
 #endif
 
-    size = sizeof(FalconTerrainDataDir);
-    RegQueryValueEx(theKey, "theaterDir", 0, &type,
-                    (LPBYTE)FalconTerrainDataDir, &size);
-    size = sizeof(FalconObjectDataDir);
-    RegQueryValueEx(theKey, "objectDir", 0, &type, (LPBYTE)FalconObjectDataDir,
-                    &size);
+    F4GetRegistryString("theaterDir", FalconTerrainDataDir,
+                        sizeof(FalconTerrainDataDir));
+    F4GetRegistryString("objectDir", FalconObjectDataDir,
+                        sizeof(FalconObjectDataDir));
+    F4GetRegistryString("misctexDir", FalconMiscTexDataDir,
+                        sizeof(FalconMiscTexDataDir));
 #ifdef _WIN32
-    // #104: the registry paths (baseDir/theaterDir/objectDir) come back with the Windows '\' separator, but reslib now
-    // canonicalises to '/' internally and the engine builds every resource path as "%s/..." off these roots. Normalise
-    // '\'->'/' at the source so the ResAddPath attach points (and everything sprintf'd from them) reach the resource
-    // manager as clean '/'-paths instead of a mixed 'G:\Games\FreeFalcon6/sim' that its scan/hash mishandled -> the
-    // Zips/sim trees failed to index and the airframe dataset (ReadAllAirframeData) opened NULL and crashed.
+    // #104: the registry/INI paths (baseDir/theaterDir/objectDir/misctexDir) may come back with the Windows '\'
+    // separator, but reslib now canonicalises to '/' internally and the engine builds every resource path as "%s/..."
+    // off these roots. Normalise '\'->'/' at the source.
     for (char *_p = FalconDataDirectory; *_p; ++_p)
         if (*_p == '\\')
             *_p = '/';
@@ -1504,16 +1487,11 @@ void ParseCommandLine(LPSTR cmdLine)
     for (char *_p = FalconObjectDataDir; *_p; ++_p)
         if (*_p == '\\')
             *_p = '/';
+    for (char *_p = FalconMiscTexDataDir; *_p; ++_p)
+        if (*_p == '\\')
+            *_p = '/';
 #endif
-    strcpy(Falcon3DDataDir, FalconObjectDataDir);
-    size = sizeof(FalconMiscTexDataDir);
-
-#ifndef _WIN32
-    // Linux (#104): the registry seeds above don't exist, so theater/object/misctex dirs stay empty until a theater
-    // is loaded. SetNewTheater (theaterdef.cpp) later recomputes them from FalconDataDirectory + the theater's dirs,
-    // but graphics bring-up (DeviceIndependentGraphicsSetup) can run first and would then build "\weather\tod.lst"
-    // from an empty base. Seed them here with the SAME base-relative defaults theaterdef falls back to, so a valid
-    // path exists from the start; a later SetNewTheater simply refines them.
+    // Seed base-relative defaults if theater/object/misctex dirs were not explicitly configured.
     if (FalconTerrainDataDir[0] == 0)
         sprintf(FalconTerrainDataDir, "%s/terrdata/korea", FalconDataDirectory);
     if (FalconObjectDataDir[0] == 0)
@@ -1523,39 +1501,27 @@ void ParseCommandLine(LPSTR cmdLine)
     if (FalconMiscTexDataDir[0] == 0)
         sprintf(FalconMiscTexDataDir, "%s/terrdata/misctex",
                 FalconDataDirectory);
-#endif
 
-    size = sizeof(FalconMovieMode);
-    retval = RegQueryValueEx(theKey, "movieMode", 0, &type,
-                             (LPBYTE)FalconMovieMode, &size);
-
-    if (retval not_eq ERROR_SUCCESS)
-        strcpy(FalconMovieMode, "Hurry");
-    else if (size <= 1)
+    if (not F4GetRegistryString("movieMode", FalconMovieMode,
+                                sizeof(FalconMovieMode)) ||
+        FalconMovieMode[0] == '\0')
         strcpy(FalconMovieMode, "Hurry");
 
-    size = sizeof(FalconUIArtDirectory);
-    retval = RegQueryValueEx(theKey, "uiArtDir", 0, &type,
-                             (LPBYTE)FalconUIArtDirectory, &size);
-
-    if (retval not_eq ERROR_SUCCESS)
+    if (not F4GetRegistryString("uiArtDir", FalconUIArtDirectory,
+                                sizeof(FalconUIArtDirectory)))
     {
         strcpy(FalconUIArtDirectory, FalconDataDirectory);
         strcpy(FalconUIArtThrDirectory, FalconDataDirectory);
     }
 
-    size = sizeof(FalconUISoundDirectory);
-    retval = RegQueryValueEx(theKey, "uiSoundDir", 0, &type,
-                             (LPBYTE)FalconUISoundDirectory, &size);
-
-    if (retval not_eq ERROR_SUCCESS)
+    if (not F4GetRegistryString("uiSoundDir", FalconUISoundDirectory,
+                                sizeof(FalconUISoundDirectory)))
     {
         strcpy(FalconUISoundDirectory, FalconDataDirectory);
     }
 
     strcpy(FalconSoundThrDirectory, FalconDataDirectory);
     strcat(FalconSoundThrDirectory, "/sounds");
-    retval = RegCloseKey(theKey);
 }
 
 

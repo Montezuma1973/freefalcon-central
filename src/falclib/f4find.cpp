@@ -25,29 +25,158 @@ char FalconCampUserSaveDirectory[_MAX_PATH];
 // Global routines
 // ============================================
 
-// Get a registry string value
-int F4GetRegistryString(char* keyName, char* dataPtr, int dataSize)
+// Locate freefalcon.ini in the current working directory or beside the executable.
+// Returns TRUE and fills outPath if the file exists.
+static int F4ResolveConfigIniPath(char* outPath, size_t outSize)
 {
-    int retval = TRUE;
-    DWORD type, size;
-    HKEY theKey;
+    char candidate[_MAX_PATH];
 
-    size = dataSize;
-    retval = RegOpenKeyEx(HKEY_LOCAL_MACHINE, FALCON_REGISTRY_KEY, 0,
-                          KEY_ALL_ACCESS | KEY_WOW64_32KEY, &theKey);
-    retval = RegQueryValueEx(theKey, keyName, 0, &type, (LPBYTE)dataPtr, &size);
+    // 1. Check current working directory first (e.g. Visual Studio Debugging Working Directory).
+    DWORD len = GetCurrentDirectoryA(_MAX_PATH, candidate);
+    if (len > 0 && len < _MAX_PATH - 20)
+    {
+        if (candidate[len - 1] != '\\' && candidate[len - 1] != '/')
+            strcat(candidate, "\\");
+        strcat(candidate, "freefalcon.ini");
+        if (GetFileAttributesA(candidate) != INVALID_FILE_ATTRIBUTES)
+        {
+            strncpy(outPath, candidate, outSize - 1);
+            outPath[outSize - 1] = '\0';
+            return TRUE;
+        }
+    }
+
+    // 2. Check alongside the running executable.
+    len = GetModuleFileNameA(NULL, candidate, _MAX_PATH);
+    if (len > 0 && len < _MAX_PATH)
+    {
+        char* slash = strrchr(candidate, '\\');
+        char* fslash = strrchr(candidate, '/');
+        if (fslash && (!slash || fslash > slash))
+            slash = fslash;
+        if (slash && (size_t)(slash - candidate) < _MAX_PATH - 20)
+        {
+            strcpy(slash + 1, "freefalcon.ini");
+            if (GetFileAttributesA(candidate) != INVALID_FILE_ATTRIBUTES)
+            {
+                strncpy(outPath, candidate, outSize - 1);
+                outPath[outSize - 1] = '\0';
+                return TRUE;
+            }
+        }
+    }
+
+    return FALSE;
+}
+
+// Get a config string value: prefers freefalcon.ini [FreeFalcon], falls back to Windows Registry.
+int F4GetRegistryString(const char* keyName, char* dataPtr, int dataSize)
+{
+    if (!keyName || !dataPtr || dataSize <= 0)
+        return FALSE;
+
+    char iniPath[_MAX_PATH];
+    if (F4ResolveConfigIniPath(iniPath, sizeof(iniPath)))
+    {
+        static const char kMissing[] = "__F4_INI_MISSING__";
+        char buf[_MAX_PATH];
+        GetPrivateProfileStringA("FreeFalcon", keyName, kMissing, buf,
+                                 sizeof(buf), iniPath);
+        if (strcmp(buf, kMissing) != 0)
+        {
+            strncpy(dataPtr, buf, dataSize - 1);
+            dataPtr[dataSize - 1] = '\0';
+            return TRUE;
+        }
+    }
+
+    DWORD type = 0, size = (DWORD)dataSize;
+    HKEY theKey = NULL;
+    LONG retval = RegOpenKeyEx(HKEY_LOCAL_MACHINE, FALCON_REGISTRY_KEY, 0,
+                               KEY_QUERY_VALUE | KEY_WOW64_32KEY, &theKey);
+    if (retval == ERROR_SUCCESS)
+    {
+        retval =
+            RegQueryValueEx(theKey, keyName, 0, &type, (LPBYTE)dataPtr, &size);
+        RegCloseKey(theKey);
+    }
 
     if (retval not_eq ERROR_SUCCESS)
     {
         memset(dataPtr, 0, dataSize);
-        retval = FALSE;
+        return FALSE;
     }
-    else
-        retval = TRUE;
 
-    RegCloseKey(theKey);
+    return TRUE;
+}
 
-    return retval;
+// Set a config string value: writes to freefalcon.ini [FreeFalcon] if present, else Windows Registry.
+int F4SetRegistryString(const char* keyName, const char* dataPtr)
+{
+    if (!keyName || !dataPtr)
+        return FALSE;
+
+    char iniPath[_MAX_PATH];
+    if (F4ResolveConfigIniPath(iniPath, sizeof(iniPath)))
+    {
+        return WritePrivateProfileStringA("FreeFalcon", keyName, dataPtr,
+                                          iniPath)
+                   ? TRUE
+                   : FALSE;
+    }
+
+    HKEY theKey = NULL;
+    LONG retval = RegOpenKeyEx(HKEY_LOCAL_MACHINE, FALCON_REGISTRY_KEY, 0,
+                               KEY_SET_VALUE | KEY_WOW64_32KEY, &theKey);
+    if (retval == ERROR_SUCCESS)
+    {
+        retval = RegSetValueEx(theKey, keyName, 0, REG_SZ,
+                               (const BYTE*)dataPtr,
+                               (DWORD)strlen(dataPtr) + 1);
+        RegCloseKey(theKey);
+    }
+
+    return (retval == ERROR_SUCCESS) ? TRUE : FALSE;
+}
+
+// Get a config DWORD value: prefers freefalcon.ini [FreeFalcon], falls back to Windows Registry.
+int F4GetRegistryDword(const char* keyName, unsigned long* outValue)
+{
+    if (!keyName || !outValue)
+        return FALSE;
+
+    char buf[64];
+    char iniPath[_MAX_PATH];
+    if (F4ResolveConfigIniPath(iniPath, sizeof(iniPath)))
+    {
+        static const char kMissing[] = "__F4_INI_MISSING__";
+        GetPrivateProfileStringA("FreeFalcon", keyName, kMissing, buf,
+                                 sizeof(buf), iniPath);
+        if (strcmp(buf, kMissing) != 0 && buf[0] != '\0')
+        {
+            *outValue = strtoul(buf, NULL, 0);
+            return TRUE;
+        }
+    }
+
+    DWORD type = 0, size = sizeof(DWORD), val = 0;
+    HKEY theKey = NULL;
+    LONG retval = RegOpenKeyEx(HKEY_LOCAL_MACHINE, FALCON_REGISTRY_KEY, 0,
+                               KEY_QUERY_VALUE | KEY_WOW64_32KEY, &theKey);
+    if (retval == ERROR_SUCCESS)
+    {
+        retval =
+            RegQueryValueEx(theKey, keyName, 0, &type, (LPBYTE)&val, &size);
+        RegCloseKey(theKey);
+    }
+
+    if (retval == ERROR_SUCCESS)
+    {
+        *outValue = val;
+        return TRUE;
+    }
+
+    return FALSE;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -210,19 +210,11 @@ int LogBookData::Load(void)
     }
     else
     {
-        retval = RegOpenKeyEx(HKEY_LOCAL_MACHINE, FALCON_REGISTRY_KEY, 0,
-                              KEY_READ | KEY_WOW64_32KEY, &theKey);
-        size = _NAME_LEN_;
-        retval = RegQueryValueEx(theKey, "PilotName", 0, &type,
-                                 (LPBYTE)Pilot.Name, &size);
-        size = _CALLSIGN_LEN_;
-        retval = RegQueryValueEx(theKey, "PilotCallsign", 0, &type,
-                                 (LPBYTE)Pilot.Callsign, &size);
-        RegCloseKey(theKey);
-
-        if (retval not_eq ERROR_SUCCESS)
+        F4GetRegistryString("PilotName", Pilot.Name, _NAME_LEN_);
+        if (not F4GetRegistryString("PilotCallsign", Pilot.Callsign,
+                                    _CALLSIGN_LEN_))
         {
-            MonoPrint(_T("Failed to get registry entries.\n"));
+            MonoPrint(_T("Failed to get registry/config entries.\n"));
             Initialize();
             return FALSE;
         }
@@ -501,25 +493,8 @@ int LogBookData::SaveData(void)
     }
 
 #if _USE_REGISTRY_
-    DWORD size;
-    HKEY theKey;
-    long retval;
-
-    retval = RegOpenKeyEx(HKEY_LOCAL_MACHINE, FALCON_REGISTRY_KEY, 0,
-                          KEY_ALL_ACCESS | KEY_WOW64_32KEY, &theKey);
-    size = _NAME_LEN_;
-
-    if (retval == ERROR_SUCCESS)
-        retval = RegSetValueEx(theKey, "PilotName", 0, REG_BINARY,
-                               (LPBYTE)Name(), size);
-
-    size = _CALLSIGN_LEN_;
-
-    if (retval == ERROR_SUCCESS)
-        retval = RegSetValueEx(theKey, "PilotCallsign", 0, REG_BINARY,
-                               (LPBYTE)Callsign(), size);
-
-    RegCloseKey(theKey);
+    F4SetRegistryString("PilotName", Name());
+    F4SetRegistryString("PilotCallsign", Callsign());
 #endif
 
     if (this == &LogBook)

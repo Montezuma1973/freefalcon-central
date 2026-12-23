@@ -56,6 +56,9 @@ extern int F4SaveData(char path[], void* buffer, int offset, int length);
 
 extern char* F4LoadDataID(char filename[], int dataID, char* buffer);
 
-extern int F4GetRegistryString(char* keyName, char* dataPtr, int dataSize);
+extern int F4GetRegistryString(const char* keyName, char* dataPtr,
+                               int dataSize);
+extern int F4SetRegistryString(const char* keyName, const char* dataPtr);
+extern int F4GetRegistryDword(const char* keyName, unsigned long* outValue);
 
 #endif

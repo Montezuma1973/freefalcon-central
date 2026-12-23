@@ -457,40 +457,21 @@ void TheaterList::SetPathName(char *dest, char *src, char *reldir)
 
 void TheaterList::SetCurrentTheater(TheaterDef *td)
 {
-    HKEY theKey;
-    RegOpenKeyEx(HKEY_LOCAL_MACHINE, FALCON_REGISTRY_KEY, 0,
-                 KEY_ALL_ACCESS | KEY_WOW64_32KEY, &theKey);
-
-    RegSetValueEx(theKey, "curTheater", 0, REG_SZ, (LPBYTE)td->m_name,
-                  strlen(td->m_name));
-    RegCloseKey(theKey);
+    F4SetRegistryString("curTheater", td->m_name);
 }
 
 TheaterDef *TheaterList::GetCurrentTheater()
 {
     char TheaterName[_MAX_PATH];
-    HKEY theKey;
-    DWORD size, type;
 
-
-    RegOpenKeyEx(HKEY_LOCAL_MACHINE, FALCON_REGISTRY_KEY, 0,
-                 KEY_ALL_ACCESS | KEY_WOW64_32KEY, &theKey);
-
-    size = sizeof(TheaterName);
-
-    if (RegQueryValueEx(theKey, "curTheater", 0, &type, (LPBYTE)TheaterName,
-                        &size) not_eq ERROR_SUCCESS)
+    if (not F4GetRegistryString("curTheater", TheaterName,
+                                sizeof(TheaterName)) ||
+        TheaterName[0] == '\0')
     {
-        //TheaterName[0] = '\0';
         strcpy(TheaterName, "Korea");
-        RegSetValueEx(theKey, "curTheater", 0, REG_SZ, (LPBYTE)TheaterName,
-                      strlen(TheaterName));
+        F4SetRegistryString("curTheater", TheaterName);
     }
 
-    //if (strnicmp(TheaterName, "Korea", 5) == 0)
-    // strcpy(TheaterName, "Korea");
-
-    RegCloseKey(theKey);
     return FindTheaterByName(TheaterName);
 }
 

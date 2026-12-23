@@ -11,33 +11,88 @@ contribute.
 
 ## Build Instructions
 
-This is only a summary of the requirements and assumes a knowledge of your
-way around installing libraries on your system. For more detail, see
+This is a summary of the requirements and steps to build and run FreeFalcon
+(`FFViper.exe`) on Windows. For additional background, see
 [our documentation](https://github.com/FreeFalcon/docs).
 
-FreeFalcon currently requires Visual Studio 2026 community edition. You will 
-need Windows SDK and DirectX installed with Visual Studio and Kronis OpenXR 
-Headers and Loader packages installed via nuget package manager.
+### Prerequisites
 
-To load the Installer project, you'll need the latest version of the WiX
-Toolset, which can be found [here](http://wixtoolset.org/). Without this, you
-will get an error when loading the solution, but you will still be able to
-build the FreeFalcon source code- you just won't be able to package it into
-an installer.
+- **Visual Studio 2026 Community Edition** (MSVC `v145` C++ toolset + Windows 10/11 SDK).
+- **LunarG Vulkan SDK** (`winget install KhronosGroup.VulkanSDK`). Ensure the
+  `VULKAN_SDK` environment variable points to the installed SDK (restart Visual
+  Studio after installing so it picks up the new variable).
+- **NuGet packages** (in `packages\`):
+  - `Microsoft.Direct3D.DXC` (`1.9.2602.24`) — restored via NuGet.
+  - `OpenXR.Loader` (`1.1.61`) — not published on nuget.org; download
+    `OpenXR.Loader.1.1.61.nupkg` from the
+    [Khronos OpenXR-SDK-Source `release-1.1.61`](https://github.com/KhronosGroup/OpenXR-SDK-Source/releases/tag/release-1.1.61)
+    GitHub release and extract it into `packages\OpenXR.Loader.1.1.61\`.
+- **NVIDIA Texture Tools 3.2.5 (Optional):** Only needed for offline DDS
+  authoring (`SaveBCnDDS`). If not installed, the build automatically falls back
+  to the no-op stub and skips linking `nvtt30205.lib`.
+- **WiX Toolset (Optional):** Only needed if you want to load and build the
+  Installer project. Without it, the core solution still builds normally.
 
-To set up the source code to run in Debug mode, you'll need an install of
-FreeFalcon on your computer. To tell Visual Studio where this installation is,
-right click on the FFViper project and select Properties from the dropdown.
-Under Configuration Options in the window that pops up, select Debugging and
-edit the Working Directory to the root of your FreeFalcon install.
+### Compiling
 
-To compile the code, do a build on the solution or the FFViper project. To run
-the code, run the Debug target of the FFViper project. You should set FFViper
-as the startup project in the solution's settings so that this is done
-automatically. Once you've built the code once, you usually won't have to do
-full rebuilds; just run the Debug target again on FFViper and it should build
-any changes. If you pull down changes from GitHub, you may have to rebuild the
-projects that were changed.
+1. Open `FreeFalcon.sln` in Visual Studio 2026.
+2. Select **`Debug | x64`** (or **`Release | x64`**) and build the solution or
+   the `Falcon4` project.
+   - Or from the command line:
+     ```powershell
+     msbuild FreeFalcon.sln -p:Configuration=Debug -p:Platform=x64 -m -v:minimal
+     ```
+3. The output executable (`FFViper.exe`) and runtime DLLs (`dxcompiler.dll`,
+   `dxil.dll`, `OpenAL32.dll`, `openxr_loader.dll`) are placed in
+   `Falcon4___x64_Debug\` (or `Falcon4___x64_Release\`).
+
+### Setting Up Game Data & Running
+
+FreeFalcon requires **FreeFalcon 6.0** game assets (not stock Steam Falcon 4.0
+or Falcon BMS):
+
+1. Download the FreeFalcon 6.0 archive
+   ([`FF6d.7z`](https://github.com/Montezuma1973/freefalcon-central/releases/download/assets-ff6d/FF6d.7z)
+   from the
+   [`assets-ff6d` release](https://github.com/Montezuma1973/freefalcon-central/releases/tag/assets-ff6d),
+   which contains `FreeFalcon6.0_Installer.exe` and `Source.FF5`) and extract
+   `Source.FF5` (a 7-Zip archive) to a game directory such as `C:\FreeFalcon6`.
+2. Copy the contents of `src\installer\res\` into your FreeFalcon directory
+   (adds updated UI, textures, and setup files).
+3. Create a `freefalcon.ini` file in your FreeFalcon directory (no Windows
+   Registry edits or admin rights required):
+   ```ini
+   [FreeFalcon]
+   baseDir=C:\FreeFalcon6
+   theaterDir=C:\FreeFalcon6\terrdata\korea
+   objectDir=C:\FreeFalcon6\terrdata\objects
+   misctexDir=C:\FreeFalcon6\terrdata\misctex
+   movieDir=C:\FreeFalcon6
+   curTheater=Korea
+   ```
+4. **To run directly:** Copy `FFViper.exe` and the runtime DLLs
+   (`dxcompiler.dll`, `dxil.dll`, `OpenAL32.dll`, `openxr_loader.dll`) from
+   `Falcon4___x64_Debug\` into `C:\FreeFalcon6` and launch `FFViper.exe`.
+5. **To debug in Visual Studio:** Set `Falcon4` as the startup project, open
+   **Properties → Debugging → Working Directory**, set it to `C:\FreeFalcon6`,
+   and press **F5**.
+
+### Recent Build & Portability Changes
+
+- **Portable Windows SDK / MSVC toolset targeting:** Updated all `.vcxproj`
+  files from pinned `WindowsTargetPlatformVersion` `10.0.28000.0` and
+  `VCToolsVersion` `14.51.36231` to `10.0` (latest installed Windows SDK) and
+  the installed `v145` MSVC toolset.
+- **Optional NVTT 3 dependency:** Guarded `<nvtt/nvtt.h>` with `__has_include`
+  in `src/graphics/dxengine/d3d12/d3d12texturemanager.cpp` and made
+  `nvtt30205.lib` conditional in `Falcon4.vcxproj` via `Exists(...)`.
+- **File-backed configuration (`freefalcon.ini`):** Updated
+  `F4GetRegistryString`, added `F4SetRegistryString` and `F4GetRegistryDword`
+  in `src/falclib/f4find.cpp`, and migrated startup (`winmain.cpp`), theater
+  selection (`theaterdef.cpp`), and pilot logbook (`logbook.cpp`) to read/write
+  `freefalcon.ini` (in the working directory or next to `FFViper.exe`), falling
+  back to the Windows Registry (`HKLM\SOFTWARE\WOW6432Node\MicroProse\Falcon\4.1`)
+  if no `freefalcon.ini` is present.
 
 Also, if you are planning on sending patches, be sure that you set Visual
 Studio to use spaces instead of tabs! This setting is located at

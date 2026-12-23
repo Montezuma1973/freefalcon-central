@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Import Project="packages\OpenXR.Loader.1.1.61\build\native\OpenXR.Loader.props" Condition="Exists('packages\OpenXR.Loader.1.1.61\build\native\OpenXR.Loader.props')" />
   <Import Project="packages\Microsoft.Direct3D.DXC.1.9.2602.24\build\native\Microsoft.Direct3D.DXC.props" Condition="Exists('packages\Microsoft.Direct3D.DXC.1.9.2602.24\build\native\Microsoft.Direct3D.DXC.props')" />
@@ -32,7 +32,7 @@
     <ProjectGuid>{B9BCF143-4CB4-45CE-8A65-8A0C54768E58}</ProjectGuid>
     <RootNamespace>Falcon4</RootNamespace>
     <SccLocalPath>.</SccLocalPath>
-    <WindowsTargetPlatformVersion>10.0.28000.0</WindowsTargetPlatformVersion>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Remote|Win32'" Label="Configuration">
@@ -65,7 +65,6 @@
     <UseOfMfc>false</UseOfMfc>
     <UseOfAtl>Static</UseOfAtl>
     <CharacterSet>MultiByte</CharacterSet>
-    <VCToolsVersion>14.51.36231</VCToolsVersion>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
@@ -73,7 +72,6 @@
     <UseOfMfc>false</UseOfMfc>
     <UseOfAtl>Static</UseOfAtl>
     <CharacterSet>MultiByte</CharacterSet>
-    <VCToolsVersion>14.51.36231</VCToolsVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <ImportGroup Label="ExtensionSettings">
@@ -105,6 +103,7 @@
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup>
     <_ProjectFileVersion>16.0.30028.132</_ProjectFileVersion>
+    <NvttLib Condition="Exists('C:\Program Files\NVIDIA Corporation\NVIDIA Texture Tools\lib\x64-v142\nvtt30205.lib')">C:\Program Files\NVIDIA Corporation\NVIDIA Texture Tools\lib\x64-v142\nvtt30205.lib;</NvttLib>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <OutDir>.\Falcon4___Win32_Debug\</OutDir>
@@ -220,7 +219,7 @@
     </ResourceCompile>
     <Link>
       <AdditionalOptions>/FORCE:MULTIPLE %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalDependencies>libCMTd.lib;libCPMTd.lib;libvcruntimed.lib;libucrtd.lib;atls.lib;delayimp.lib;comsupp.lib;oldnames.lib;comctl32.lib;winmm.lib;vfw32.lib;wsock32.lib;src\extlibs\openal\libs\win64\OpenAL32.lib;dxguid.lib;dinput8.lib;ddraw.lib;dbghelp.lib;d3d11.lib;d3d12.lib;dxgi.lib;d3dcompiler.lib;$(VULKAN_SDK)\Lib\vulkan-1.lib;version.lib;comsuppwd.lib;C:\Program Files\NVIDIA Corporation\NVIDIA Texture Tools\lib\x64-v142\nvtt30205.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>libCMTd.lib;libCPMTd.lib;libvcruntimed.lib;libucrtd.lib;atls.lib;delayimp.lib;comsupp.lib;oldnames.lib;comctl32.lib;winmm.lib;vfw32.lib;wsock32.lib;src\extlibs\openal\libs\win64\OpenAL32.lib;dxguid.lib;dinput8.lib;ddraw.lib;dbghelp.lib;d3d11.lib;d3d12.lib;dxgi.lib;d3dcompiler.lib;$(VULKAN_SDK)\Lib\vulkan-1.lib;version.lib;comsuppwd.lib;$(NvttLib)%(AdditionalDependencies)</AdditionalDependencies>
       <OutputFile>$(OutDir)FFViper.exe</OutputFile>
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <AdditionalLibraryDirectories>$(VULKAN_SDK)\Lib;C:\Falcon4\SP3\ExtLibs;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
@@ -334,7 +333,7 @@
     </ResourceCompile>
     <Link>
       <AdditionalOptions>/FIXED:NO /FORCE:MULTIPLE %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalDependencies>libCMT.lib;libCPMT.lib;libvcruntime.lib;libucrt.lib;atls.lib;delayimp.lib;comsupp.lib;oldnames.lib;comctl32.lib;winmm.lib;vfw32.lib;wsock32.lib;src\extlibs\openal\libs\win64\OpenAL32.lib;dxguid.lib;dinput8.lib;ddraw.lib;dbghelp.lib;d3d11.lib;d3d12.lib;dxgi.lib;d3dcompiler.lib;$(VULKAN_SDK)\Lib\vulkan-1.lib;version.lib;comsuppwd.lib;C:\Program Files\NVIDIA Corporation\NVIDIA Texture Tools\lib\x64-v142\nvtt30205.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>libCMT.lib;libCPMT.lib;libvcruntime.lib;libucrt.lib;atls.lib;delayimp.lib;comsupp.lib;oldnames.lib;comctl32.lib;winmm.lib;vfw32.lib;wsock32.lib;src\extlibs\openal\libs\win64\OpenAL32.lib;dxguid.lib;dinput8.lib;ddraw.lib;dbghelp.lib;d3d11.lib;d3d12.lib;dxgi.lib;d3dcompiler.lib;$(VULKAN_SDK)\Lib\vulkan-1.lib;version.lib;comsuppwd.lib;$(NvttLib)%(AdditionalDependencies)</AdditionalDependencies>
       <OutputFile>$(OutDir)FFViper.exe</OutputFile>
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <IgnoreAllDefaultLibraries>true</IgnoreAllDefaultLibraries>
@@ -447,7 +446,7 @@
     </ResourceCompile>
     <Link>
       <AdditionalOptions>/FIXED:NO /FORCE:MULTIPLE %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalDependencies>libCMT.lib;libCPMT.lib;libvcruntime.lib;libucrt.lib;atls.lib;delayimp.lib;comsupp.lib;oldnames.lib;comctl32.lib;winmm.lib;vfw32.lib;wsock32.lib;src\extlibs\openal\libs\win64\OpenAL32.lib;dxguid.lib;dinput8.lib;ddraw.lib;dbghelp.lib;d3d11.lib;d3d12.lib;dxgi.lib;d3dcompiler.lib;$(VULKAN_SDK)\Lib\vulkan-1.lib;version.lib;C:\Program Files\NVIDIA Corporation\NVIDIA Texture Tools\lib\x64-v142\nvtt30205.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>libCMT.lib;libCPMT.lib;libvcruntime.lib;libucrt.lib;atls.lib;delayimp.lib;comsupp.lib;oldnames.lib;comctl32.lib;winmm.lib;vfw32.lib;wsock32.lib;src\extlibs\openal\libs\win64\OpenAL32.lib;dxguid.lib;dinput8.lib;ddraw.lib;dbghelp.lib;d3d11.lib;d3d12.lib;dxgi.lib;d3dcompiler.lib;$(VULKAN_SDK)\Lib\vulkan-1.lib;version.lib;$(NvttLib)%(AdditionalDependencies)</AdditionalDependencies>
       <OutputFile>$(OutDir)RedViper.exe</OutputFile>
       <SuppressStartupBanner>true</SuppressStartupBanner>
       <IgnoreAllDefaultLibraries>true</IgnoreAllDefaultLibraries>
