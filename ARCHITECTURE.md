@@ -44,6 +44,13 @@ This document provides a comprehensive overview of the **FreeFalcon** (`FFViper.
   - [15.3 Tactical Simulation, Vehicles, Weapons, AI & Avionics](#153-tactical-simulation-vehicles-weapons-ai--avionics)
   - [15.4 Rendering, Shaders & OpenXR VR](#154-rendering-shaders--openxr-vr)
   - [15.5 Orchestration & UI95 Framework](#155-orchestration--ui95-framework)
+- [16. Key Runtime Sequence Diagrams](#16-key-runtime-sequence-diagrams)
+  - [16.1 Per-Frame 3D Flight & Render Loop](#161-per-frame-3d-flight--render-loop)
+  - [16.2 AI / Enemy Flight Model Switching](#162-ai--enemy-flight-model-switching)
+  - [16.3 Weapon Launch & Damage Replication](#163-weapon-launch--damage-replication)
+  - [16.4 Campaign Tick & Bubble Deaggregation](#164-campaign-tick--bubble-deaggregation)
+  - [16.5 Sensor Detection & MFD / HUD Rendering](#165-sensor-detection--mfd--hud-rendering)
+  - [16.6 OpenXR VR Stereo Frame Loop (Turbo Mode)](#166-openxr-vr-stereo-frame-loop-turbo-mode)
 
 ---
 
@@ -1378,4 +1385,167 @@ classDiagram
     C_Window o-- C_Base : contains
     C_Handler --> ImageBuffer : composites UI
     ImageBuffer --> IRenderBackend : BlitBitmap565
+```
+
+---
+
+## 16. Key Runtime Sequence Diagrams
+
+### 16.1 Per-Frame 3D Flight & Render Loop
+
+```mermaid
+sequenceDiagram
+    participant Timer as TimerThread
+    participant Loop as SimLoop (SimulationLoopControl)
+    participant Input as SimInput / HOTAS / VR
+    participant Sim as SimDriver
+    participant AC as AircraftClass / AirframeClass
+    participant OTW as OTWDriver
+    participant GPU as IRenderer / IRenderBackend
+
+    Timer->>Timer: Advance vuxRealTime & vuxGameTime
+    Loop->>Input: InputCycle()
+    Loop->>Loop: RebuildBubble(forced)
+    Loop->>Sim: FalconEntity::DoSimDirtyData(vuxRealTime)
+    Loop->>Sim: CampEnterCriticalSection() -> SimDriver.Cycle()
+    Sim->>AC: Exec() -> af->Exec()
+    AC->>AC: Minor-frame loop (6-DOF) or SimpleModel()
+    Loop->>Sim: CampLeaveCriticalSection()
+    Loop->>OTW: OTWDriver.Cycle()
+    OTW->>GPU: BeginFrame() / BeginObjectPass() / BeginTerrainPass()
+    OTW->>GPU: Cockpit, MFD RTTs, HUD (with stencil)
+    OTW->>GPU: ResolveMsaaToBackBuffer() & Present()
+```
+
+### 16.2 AI / Enemy Flight Model Switching
+
+```mermaid
+sequenceDiagram
+    participant Sim as SimDriver
+    participant AC as AircraftClass
+    participant Brain as DigitalBrain
+    participant AF as AirframeClass
+
+    Sim->>AC: Exec()
+    AC->>Brain: Exec()
+    Brain->>Brain: SelectFlightModel()
+    alt On ground OR non-combat (Waypoint / Loiter / Takeoff / Landing)
+        Brain->>AF: SetSimpleMode(SIMPLE_MODE_AF)
+        AC->>AF: Exec()
+        AF->>AF: SimpleModel() (once per major frame)
+    else Combat / threatPtr != NULL / ejected / dying / RTB
+        Brain->>AF: SetSimpleMode(SIMPLE_MODE_OFF)
+        opt Transitioning from SIMPLE_MODE_AF
+            AF->>AF: Reinit()
+        end
+        AC->>AF: Exec()
+        AF->>AF: SimLibMinorPerMajor loop -> FCS + Aero + EOM
+    end
+```
+
+### 16.3 Weapon Launch & Damage Replication
+
+```mermaid
+sequenceDiagram
+    participant Ctrl as Player (FCC) / DigitalBrain / GroundClass
+    participant SMS as SMSClass / SMSBaseClass
+    participant Weap as MissileClass / BombClass / GunClass
+    participant Net as VU2 / Comms
+    participant Target as Target Entity (Local or Remote)
+
+    Ctrl->>SMS: Select weapon & check MasterArm / release cue
+    Ctrl->>Weap: Launch() / Start() / FireShell()
+    Ctrl->>Net: SendFireMessage(...) (throttled for guns via FiremsgsendTime)
+    loop Each simulation tick
+        Weap->>Weap: Exec() (seeker, guidance, aero, EOM / ballistic tracer)
+        opt GroundClass weapons
+            Ctrl->>Weap: WeaponKeepAlive()
+        end
+    end
+    Weap->>Target: Impact / proximity fuse check
+    Weap->>Net: Send FalconDamageMessage
+    Net->>Target: ApplyDamage(damageMessage)
+    opt pctStrength <= 0
+        Target->>Net: Send FalconDeathMessage
+    end
+```
+
+### 16.4 Campaign Tick & Bubble Deaggregation
+
+```mermaid
+sequenceDiagram
+    participant Camp as CampaignThread
+    participant Sync as ThreadManager Events
+    participant Sim as SimLoop Thread
+    participant VU as VuDatabase
+    participant Obj as ObjectiveClass / UnitClass
+    participant SimEnt as SimBaseClass (3D)
+
+    Camp->>VU: vuThread->Update(20)
+    Camp->>Camp: SendRequestedData() & DoCampaignDirtyData()
+    Camp->>Camp: DoCompressionLoop() & Advance CurrentTime
+    Camp->>Camp: DoCampaignLoop() / UpdateRealUnits(deltatime)
+    Camp->>Sync: campaign_signal_sim()
+    Sync-->>Sim: Wake / proceed
+    Sim->>Sim: RebuildBubble(forced)
+    alt Entity entered player bubble
+        Sim->>Obj: Deaggregate(session)
+        Obj->>SimEnt: Spawn 3D entities (Aircraft / Ground / Feature)
+        Obj->>Obj: Link components list
+    else Entity left player bubble
+        Sim->>Obj: Reaggregate(session)
+        Obj->>SimEnt: Sleep() & remove from sim lists
+    end
+    Sim->>Sync: sim_signal_campaign()
+```
+
+### 16.5 Sensor Detection & MFD / HUD Rendering
+
+```mermaid
+sequenceDiagram
+    participant Mover as SimMoverClass
+    participant Sensor as RadarDoppler / Rwr / Irst / Visual
+    participant FCC as FireControlComputer
+    participant MFD as MFDClass / MfdDrawable
+    participant RTT as Offscreen RTT (ImageBuffer)
+    participant OTW as OTWDriver / IRenderer
+
+    Mover->>Sensor: Exec(targetList)
+    Sensor->>Sensor: Detect / track / update lockedTarget
+    Sensor->>FCC: Provide target & cueing data
+    OTW->>RTT: Bind MFD atlas RTT target
+    MFD->>Sensor: Display(display) (B-scope / GM / RWR)
+    MFD->>FCC: Display(display) (HSD / attack symbology)
+    RTT-->>OTW: Restore gScreenSize via SceneW()/SceneH()
+    OTW->>OTW: SetHudStencil() & HudClass::Display()
+    OTW->>OTW: Composite cockpit & displays onto scene
+```
+
+### 16.6 OpenXR VR Stereo Frame Loop (Turbo Mode)
+
+```mermaid
+sequenceDiagram
+    participant App as OTWDriver / SimLoop
+    participant XR as OpenXRBackend
+    participant Wait as xrWaitThread
+    participant Runtime as OpenXR Runtime
+    participant GPU as D3D12Backend / VulkanBackend
+
+    App->>XR: BeginStereoFrame()
+    XR->>Wait: XrWaitGated() (consume pre-waited frame state)
+    Wait-->>XR: XrFrameState
+    XR->>Runtime: xrBeginFrame()
+    XR->>Wait: XrRequestPreWait() (overlap wait N+1 with frame N)
+    Wait->>Runtime: xrWaitFrame(N+1)
+    alt Single-pass (D3D12 View Instancing / Vulkan Multiview)
+        App->>GPU: Draw world once into N-slice array swapchain
+    else Per-eye loop
+        loop Each eye (2 stereo or 4 quad-views)
+            App->>XR: BeginEye(eye, outRtv, w, h)
+            App->>GPU: Render scene with per-eye view/proj matrices
+            App->>XR: EndEye(eye)
+        end
+    end
+    App->>XR: EndStereoFrame()
+    XR->>Runtime: xrEndFrame(projection layer)
 ```
