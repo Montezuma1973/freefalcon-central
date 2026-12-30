@@ -858,15 +858,11 @@ static void ClipCursorToClient(HWND hwnd, bool checkForeground)
 {
 #ifdef _WIN32
     extern bool g_bClipCursorWindowed;
-    if (not g_bClipCursorWindowed or not hwnd)
+    if (not g_bClipCursorWindowed or not hwnd or hwnd == mainMenuWnd)
         return;
     if (checkForeground)
     {
-        HWND fg = GetForegroundWindow();
-        DWORD fgPid = 0;
-        if (fg)
-            GetWindowThreadProcessId(fg, &fgPid);
-        if (fgPid != GetCurrentProcessId())
+        if (GetForegroundWindow() != hwnd)
             return;
     }
     RECT rc;
@@ -897,6 +893,16 @@ static void HandleWindowActivate(HWND hwnd, WPARAM wParam)
     extern void ReacquireAllInputDevices(void);
     extern void UnacquireAllInputDevices(void);
 
+#ifdef _WIN32
+    if (hwnd == mainMenuWnd)
+    {
+        // mainMenuWnd is the Win32 debug menu bar window; never confine the
+        // cursor to its client rect or the user cannot reach its menus/title bar.
+        ClipCursor(NULL);
+        return;
+    }
+#endif
+
     if (LOWORD(wParam) != 0) // becoming active
     {
         ReacquireAllInputDevices();
@@ -919,11 +925,6 @@ LRESULT CALLBACK SimWndProc(HWND hwnd, UINT message, WPARAM wParam,
                             LPARAM lParam)
 {
     LRESULT retval = 0;
-
-    if (message == WM_MOUSEMOVE)
-        ClipCursorToClient(
-            hwnd,
-            true); // #92: keep the cursor inside the menu window (self-heals)
 
     // Looking for multiplayer stomp...
     ShiAssert(TeamInfo[1] == NULL or TeamInfo[1]->cteam not_eq 0xFC);
