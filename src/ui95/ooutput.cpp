@@ -299,7 +299,7 @@ void O_Output::WordWrap()
                 WWCount_ = 0;
 
                 if (Wrap_)
-                    delete Wrap_;
+                    delete[] Wrap_;
 
                 Wrap_ = NULL;
             }
@@ -346,7 +346,7 @@ void O_Output::WordWrap()
             WWCount_ = 0;
 
             if (Wrap_)
-                delete Wrap_;
+                delete[] Wrap_;
 
             Wrap_ = NULL;
             count = 0;
@@ -372,7 +372,7 @@ void O_Output::SetTextWidth(long w)
 #ifdef USE_SH_POOLS
             MemFreePtr(Label_);
 #else
-            delete Label_;
+            delete[] Label_;
 #endif
         }
         else
@@ -403,7 +403,7 @@ void O_Output::Cleanup()
             MemFreePtr(Label_);
 
 #else
-            delete Label_;
+            delete[] Label_;
 #endif
         Label_ = NULL;
         SetReady(0);
@@ -417,7 +417,7 @@ void O_Output::Cleanup()
 #ifdef USE_SH_POOLS
         MemFreePtr(Rows_);
 #else
-        delete Rows_;
+        delete[] Rows_;
 #endif
         Rows_ = NULL;
     }
@@ -427,7 +427,7 @@ void O_Output::Cleanup()
 #ifdef USE_SH_POOLS
         MemFreePtr(Cols_);
 #else
-        delete Cols_;
+        delete[] Cols_;
 #endif
         Cols_ = NULL;
     }
@@ -436,7 +436,7 @@ void O_Output::Cleanup()
 
     if (Wrap_)
     {
-        delete Wrap_;
+        delete[] Wrap_;
         Wrap_ = NULL;
     }
 }

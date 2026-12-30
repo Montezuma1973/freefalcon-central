@@ -1804,11 +1804,8 @@ void C_Handler::EndOutputThread()
         OutputLoop_ = 0;
         SetEvent(WakeOutput_);
 
-        // Wait for thread to end
-        while (OutputLoop_ == 0)
-        {
-            Sleep(1);
-        }
+        // Wait for thread to exit cleanly before closing handle
+        WaitForSingleObject(OutputThread_, INFINITE);
 
         CloseHandle(OutputThread_);
         OutputThread_ = 0;
@@ -1872,9 +1869,8 @@ void C_Handler::EndControlThread()
         ControlLoop_ = 0;
         SetEvent(WakeControl_);
 
-        // Wait for thread to end
-        while (ControlLoop_ == 0)
-            Sleep(1);
+        // Wait for thread to exit cleanly before closing handle
+        WaitForSingleObject(ControlThread_, INFINITE);
 
         CloseHandle(ControlThread_);
         ControlThread_ = 0;
@@ -1927,9 +1923,8 @@ void C_Handler::EndTimerThread()
     {
         TimerLoop_ = 0;
 
-        // Wait for thread to end
-        while (TimerLoop_ == 0)
-            Sleep(1);
+        // Wait for thread to exit cleanly before closing handle
+        WaitForSingleObject(TimerThread_, INFINITE);
 
         CloseHandle(TimerThread_);
         TimerThread_ = 0;

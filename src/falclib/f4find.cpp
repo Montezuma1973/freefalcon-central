@@ -10,6 +10,7 @@
 
 #include "falclib.h"
 #include "f4find.h"
+#include "f4raii.h"
 #include "debuggr.h"
 
 char FalconDataDirectory[_MAX_PATH];
@@ -91,14 +92,13 @@ int F4GetRegistryString(const char* keyName, char* dataPtr, int dataSize)
     }
 
     DWORD type = 0, size = (DWORD)dataSize;
-    HKEY theKey = NULL;
+    F4ScopedRegKey theKey;
     LONG retval = RegOpenKeyEx(HKEY_LOCAL_MACHINE, FALCON_REGISTRY_KEY, 0,
-                               KEY_QUERY_VALUE | KEY_WOW64_32KEY, &theKey);
+                               KEY_QUERY_VALUE | KEY_WOW64_32KEY, theKey.put());
     if (retval == ERROR_SUCCESS)
     {
-        retval =
-            RegQueryValueEx(theKey, keyName, 0, &type, (LPBYTE)dataPtr, &size);
-        RegCloseKey(theKey);
+        retval = RegQueryValueEx(theKey.get(), keyName, 0, &type,
+                                 (LPBYTE)dataPtr, &size);
     }
 
     if (retval not_eq ERROR_SUCCESS)
@@ -125,15 +125,14 @@ int F4SetRegistryString(const char* keyName, const char* dataPtr)
                    : FALSE;
     }
 
-    HKEY theKey = NULL;
+    F4ScopedRegKey theKey;
     LONG retval = RegOpenKeyEx(HKEY_LOCAL_MACHINE, FALCON_REGISTRY_KEY, 0,
-                               KEY_SET_VALUE | KEY_WOW64_32KEY, &theKey);
+                               KEY_SET_VALUE | KEY_WOW64_32KEY, theKey.put());
     if (retval == ERROR_SUCCESS)
     {
-        retval = RegSetValueEx(theKey, keyName, 0, REG_SZ,
+        retval = RegSetValueEx(theKey.get(), keyName, 0, REG_SZ,
                                (const BYTE*)dataPtr,
                                (DWORD)strlen(dataPtr) + 1);
-        RegCloseKey(theKey);
     }
 
     return (retval == ERROR_SUCCESS) ? TRUE : FALSE;
@@ -160,14 +159,13 @@ int F4GetRegistryDword(const char* keyName, unsigned long* outValue)
     }
 
     DWORD type = 0, size = sizeof(DWORD), val = 0;
-    HKEY theKey = NULL;
+    F4ScopedRegKey theKey;
     LONG retval = RegOpenKeyEx(HKEY_LOCAL_MACHINE, FALCON_REGISTRY_KEY, 0,
-                               KEY_QUERY_VALUE | KEY_WOW64_32KEY, &theKey);
+                               KEY_QUERY_VALUE | KEY_WOW64_32KEY, theKey.put());
     if (retval == ERROR_SUCCESS)
     {
-        retval =
-            RegQueryValueEx(theKey, keyName, 0, &type, (LPBYTE)&val, &size);
-        RegCloseKey(theKey);
+        retval = RegQueryValueEx(theKey.get(), keyName, 0, &type, (LPBYTE)&val,
+                                 &size);
     }
 
     if (retval == ERROR_SUCCESS)

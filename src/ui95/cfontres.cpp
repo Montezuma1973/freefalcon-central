@@ -141,7 +141,7 @@ void C_Fontmgr::Cleanup()
 
     if (fontTable_)
     {
-        delete fontTable_;
+        delete[] fontTable_;
         fontTable_ = NULL;
     }
 
@@ -149,7 +149,7 @@ void C_Fontmgr::Cleanup()
 
     if (kernList_)
     {
-        delete kernList_;
+        delete[] kernList_;
         kernList_ = NULL;
     }
 
@@ -160,7 +160,7 @@ void C_Fontmgr::Cleanup()
 #ifdef USE_SH_POOLS
         MemFreePtr(fontData_);
 #else
-        delete fontData_;
+        delete[] fontData_;
 #endif
         fontData_ = NULL;
     }

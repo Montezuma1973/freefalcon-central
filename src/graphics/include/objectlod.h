@@ -57,6 +57,8 @@ protected:
     void Free(void);
 
     bool OnOrder, OnRelease;
+    bool hasDxModelId;
+    DWORD dxModelId;
     int refCount; // How many instances of this LOD are in use
     short WhoAmI(void)
     {

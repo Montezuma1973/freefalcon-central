@@ -2281,8 +2281,8 @@ void IMAGE_RSC::ScaleUp8(SCREEN *surface, long *Rows, long *Cols, long dx,
         }
     }
 
-    delete cpyline;
-    delete cpyline2;
+    delete[] cpyline;
+    delete[] cpyline2;
 }
 
 void IMAGE_RSC::ScaleUp8Overlay(SCREEN *surface, long *Rows, long *Cols,
@@ -2392,6 +2392,6 @@ void IMAGE_RSC::ScaleUp8Overlay(SCREEN *surface, long *Rows, long *Cols,
         }
     }
 
-    delete cpyline;
-    delete cpyline2;
+    delete[] cpyline;
+    delete[] cpyline2;
 }

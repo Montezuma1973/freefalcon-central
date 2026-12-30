@@ -4393,7 +4393,7 @@ void FlightClass::RemoveLoadout(void)
 {
     if (loadout)
     {
-        delete loadout;
+        delete[] loadout;
         loadout = NULL;
     }
 
@@ -5631,7 +5631,7 @@ void FlightClass::ReadDirty(unsigned char **stream)
 
         if (loadout)
         {
-            delete loadout;
+            delete[] loadout;
         }
 
         loadout = new LoadoutStruct[loadouts];

@@ -143,7 +143,7 @@ void ExportToRaw(char *filename)
     else
         printf("Can't open output bitmap (%s)\n", buffer);
 
-    delete mem;
+    delete[] mem;
 }
 
 void LoadFont(char *fontname)

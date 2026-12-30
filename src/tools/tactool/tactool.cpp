@@ -193,7 +193,7 @@ int LoadTacticsTableText(char* filename)
 
 void FreeTactics(void)
 {
-    free(TacticsTable);
+    delete[] TacticsTable;
     TacticsTable = NULL;
 }
 

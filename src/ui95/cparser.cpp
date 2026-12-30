@@ -345,7 +345,7 @@ C_Parser::C_Parser()
 C_Parser::~C_Parser()
 {
     if (script_)
-        delete script_;
+        delete[] script_;
 }
 
 void C_Parser::Setup(C_Handler *handler, C_Image *ImgMgr, C_Font *FontList,
@@ -551,7 +551,7 @@ void C_Parser::LoadIDTable(char *filename)
         }
 
         UI_CLOSE(ifp);
-        delete idfile;
+        delete[] idfile;
         return;
     }
 
@@ -589,7 +589,7 @@ void C_Parser::LoadIDTable(char *filename)
         }
     }
 
-    delete idfile;
+    delete[] idfile;
 }
 
 void C_Parser::LoadIDList(char *filename)
@@ -641,7 +641,7 @@ void C_Parser::LoadIDList(char *filename)
 
     if (UI_READ(listfile, size, 1, ifp) not_eq 1)
     {
-        delete listfile;
+        delete[] listfile;
         UI_CLOSE(ifp);
         return;
     }
@@ -683,7 +683,7 @@ void C_Parser::LoadIDList(char *filename)
         }
     }
 
-    delete listfile;
+    delete[] listfile;
 }
 
 long C_Parser::FindID(char *token)
@@ -746,7 +746,7 @@ BOOL C_Parser::LoadScript(char *filename)
     scriptlen_ = size;
 
     if (script_)
-        delete script_;
+        delete[] script_;
 
     script_ = new char[size + 5]; // just in case :)
 
@@ -761,7 +761,7 @@ BOOL C_Parser::LoadScript(char *filename)
                 fprintf(Perror_, "LoadScript read failed (%s)\n", filename);
         }
 
-        delete script_;
+        delete[] script_;
         UI_CLOSE(ifp);
         return (FALSE);
     }
@@ -942,7 +942,7 @@ BOOL C_Parser::LoadWindowList(char *filename)
                 fprintf(Perror_, "LoadWindowList read failed (%s)\n", filename);
         }
 
-        delete listfile;
+        delete[] listfile;
         UI_CLOSE(ifp);
         return (FALSE);
     }
@@ -1012,7 +1012,7 @@ BOOL C_Parser::LoadWindowList(char *filename)
         }
     }
 
-    delete listfile;
+    delete[] listfile;
     return (TRUE);
 }
 
@@ -1077,7 +1077,7 @@ BOOL C_Parser::LoadPopupMenuList(char *filename)
                         filename);
         }
 
-        delete listfile;
+        delete[] listfile;
         UI_CLOSE(ifp);
         return (FALSE);
     }
@@ -1138,7 +1138,7 @@ BOOL C_Parser::LoadPopupMenuList(char *filename)
         }
     }
 
-    delete listfile;
+    delete[] listfile;
     return (TRUE);
 }
 
@@ -1199,7 +1199,7 @@ BOOL C_Parser::LoadImageList(char *filename)
                 fprintf(Perror_, "LoadImageList read failed (%s)\n", filename);
         }
 
-        delete listfile;
+        delete[] listfile;
         UI_CLOSE(ifp);
         return (FALSE);
     }
@@ -1238,7 +1238,7 @@ BOOL C_Parser::LoadImageList(char *filename)
         }
     }
 
-    delete listfile;
+    delete[] listfile;
     return (TRUE);
 }
 
@@ -1299,7 +1299,7 @@ BOOL C_Parser::LoadSoundList(char *filename)
                 fprintf(Perror_, "LoadSoundList read failed (%s)\n", filename);
         }
 
-        delete listfile;
+        delete[] listfile;
         UI_CLOSE(ifp);
         return (FALSE);
     }
@@ -1339,7 +1339,7 @@ BOOL C_Parser::LoadSoundList(char *filename)
         }
     }
 
-    delete listfile;
+    delete[] listfile;
     return (TRUE);
 }
 
@@ -1400,7 +1400,7 @@ BOOL C_Parser::LoadStringList(char *filename)
                 fprintf(Perror_, "LoadStringList read failed (%s)\n", filename);
         }
 
-        delete listfile;
+        delete[] listfile;
         UI_CLOSE(ifp);
         return (FALSE);
     }
@@ -1439,7 +1439,7 @@ BOOL C_Parser::LoadStringList(char *filename)
         }
     }
 
-    delete listfile;
+    delete[] listfile;
     return (TRUE);
 }
 
@@ -1500,7 +1500,7 @@ BOOL C_Parser::LoadMovieList(char *filename)
                 fprintf(Perror_, "LoadMovieList read failed (%s)\n", filename);
         }
 
-        delete listfile;
+        delete[] listfile;
         UI_CLOSE(ifp);
         return (FALSE);
     }
@@ -1542,7 +1542,7 @@ BOOL C_Parser::LoadMovieList(char *filename)
         }
     }
 
-    delete listfile;
+    delete[] listfile;
     return (TRUE);
 }
 

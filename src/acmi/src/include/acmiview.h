@@ -155,6 +155,8 @@ public:
     int _cameraState;
     RViewPoint *_viewPoint;
     RenderOTW *_renderer;
+    ImageBuffer *_pRTT;
+    RECT _viewport;
     Texture wireTexture;
     HWND _win;
 

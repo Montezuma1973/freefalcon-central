@@ -408,7 +408,7 @@ C_Fontmgr *FontToBFT(long ID, LOGFONT *logfont)
         mykerns[i].add = static_cast<short>(kerns[i].iKernAmount);
     }
 
-    delete kerns;
+    delete[] kerns;
     // Generate font table
 
     firstchar = font->Metrics_.tmFirstChar;
@@ -433,7 +433,7 @@ C_Fontmgr *FontToBFT(long ID, LOGFONT *logfont)
         MyChars[i].trail = static_cast<char>(ABCList[i].abcC);
     }
 
-    delete ABCList;
+    delete[] ABCList;
 
     // Create Font Resource
 

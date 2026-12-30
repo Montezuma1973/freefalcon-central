@@ -4962,7 +4962,7 @@ void FlightClass::RemoveLoadout(void)
 {
     if (loadout)
     {
-        delete loadout;
+        delete[] loadout;
         loadout = NULL;
     }
 
@@ -6232,7 +6232,7 @@ void FlightClass::ReadDirty(VU_BYTE **stream, long *rem)
 
         if (loadout)
         {
-            delete loadout;
+            delete[] loadout;
         }
 
         loadout = new LoadoutStruct[loadouts];

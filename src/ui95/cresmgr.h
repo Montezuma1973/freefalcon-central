@@ -110,7 +110,7 @@ public:
     void SetData(char *data)
     {
         if (Data_)
-            delete Data_;
+            delete[] Data_;
 
         Data_ = data;
     }

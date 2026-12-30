@@ -363,6 +363,19 @@ void ACMIView::Draw()
     {
         gMainHandler->Unlock(); // Make surface available...
 
+        {
+            extern bool g_bMenuViewerToBackBuffer;
+            g_bMenuViewerToBackBuffer = (_pRTT == NULL);
+        }
+#ifdef _WIN32
+        {
+            extern bool g_bUseD3D12;
+            extern bool D3D12_EnsureMenuFrame();
+            if (g_bUseD3D12)
+                D3D12_EnsureMenuFrame();
+        }
+#endif
+
         // pos = _camPos;
         pos.x = 0.0f;
         pos.y = 0.0f;
@@ -584,6 +597,33 @@ void ACMIView::Draw()
         // tell renderer we're done
         _renderer->EndDraw();
         _renderer->context.FinishFrame(NULL);
+
+        {
+            extern bool g_bUseGpu;
+            if (g_bUseGpu and _pRTT)
+            {
+                ImageBuffer *front = gMainHandler->GetFront();
+                if (front)
+                {
+                    unsigned short *dst = (unsigned short *)front->Lock();
+                    if (dst)
+                    {
+                        _pRTT->BlitRttTo565(
+                            dst, front->targetXres(), front->targetYres(),
+                            _viewport.left, _viewport.top,
+                            _viewport.right - _viewport.left,
+                            _viewport.bottom - _viewport.top);
+                        front->Unlock();
+                        UI95_RECT uiRect;
+                        uiRect.left = _viewport.left;
+                        uiRect.top = _viewport.top;
+                        uiRect.right = _viewport.right;
+                        uiRect.bottom = _viewport.bottom;
+                        gMainHandler->RefreshAll(&uiRect);
+                    }
+                }
+            }
+        }
 
         if (_takeScreenShot)
         {

@@ -6,11 +6,13 @@
     Provides structures and definitions for 3D objects.
 \***************************************************************************/
 #include <ciso646>
+#include <mutex>
 #include "stdafx.h"
 #include <io.h>
 #include <fcntl.h>
 #include "loader.h"
 #include "objectlod.h"
+#include "falclib/include/f4raii.h"
 #include "falclib/include/isbad.h"
 
 #include "graphics/dxengine/dxdefines.h"
@@ -40,6 +42,9 @@ volatile short ObjectLOD::LoadIn, ObjectLOD::LoadOut, ObjectLOD::ReleaseIn,
 
 
 CRITICAL_SECTION ObjectLOD::cs_ObjectLOD;
+// Always-initialized mutex for the CacheLoad/CacheRelease ring buffers (safe even
+// when Loader::MainLoop calls UpdateLods() before SetupTable() or after CleanupTable()).
+static std::mutex s_objectLodQueueMtx;
 static int maxTagList;
 extern bool g_bUseMappedFiles;
 
@@ -49,6 +54,8 @@ ObjectLOD::ObjectLOD()
     root = NULL;
     refCount = 0;
     OnRelease = OnOrder = false;
+    hasDxModelId = false;
+    dxModelId = 0;
     RatedLoad = true;
     TexBank = NULL;
 }
@@ -202,26 +209,43 @@ void ObjectLOD::SetupTable(int file, char* basename)
 void ObjectLOD::CleanupTable(void)
 {
     // Make sure all objects are freed
-    for (int i = 0; i < TheObjectLODsCount; i++)
     {
-        ShiAssert(TheObjectLODs[i].refCount == 0);
-
-        if (TheObjectLODs[i].root)
+        std::lock_guard<std::mutex> lock(s_objectLodQueueMtx);
+        for (int i = 0; i < TheObjectLODsCount; i++)
         {
-            // Mark for release the LOD
-            TheObjectLODs[i].OnRelease = true;
-            // Put into Release List
-            CacheRelease[ReleaseIn++] = i;
+            ShiAssert(TheObjectLODs[i].refCount == 0);
 
-            // ring the in pointer
-            if (ReleaseIn >= (TheObjectLODsCount + CACHE_MARGIN))
-                ReleaseIn = 0;
+            if ((TheObjectLODs[i].root or TheObjectLODs[i].hasDxModelId) and
+                not TheObjectLODs[i].OnRelease)
+            {
+                // Mark for release the LOD
+                TheObjectLODs[i].OnRelease = true;
+                // Put into Release List
+                CacheRelease[ReleaseIn] = static_cast<short>(i);
+                short Temp = ReleaseIn + 1;
+
+                // ring the in pointer
+                if (Temp >= (TheObjectLODsCount + CACHE_MARGIN))
+                    Temp = 0;
+
+                ReleaseIn = Temp;
+            }
         }
     }
 
 
     // Must wait until loader is done before we delete the object out from under it.
     WaitUpdates();
+
+    // Free per-LOD TexBank allocations before deleting TheObjectLODs
+    for (int i = 0; i < TheObjectLODsCount; i++)
+    {
+        if (TheObjectLODs[i].TexBank)
+        {
+            free(TheObjectLODs[i].TexBank);
+            TheObjectLODs[i].TexBank = NULL;
+        }
+    }
 
     // Free our array of object LODs
     delete[] TheObjectLODs;
@@ -270,26 +294,31 @@ BOOL ObjectLOD::Fetch(void)
 
     ShiAssert(refCount >= 0);
 
-    // if object is on release do nothing
-    // DO NOT RETURN A ROOT THAT MAY BE VANISHING, deleted by loader task
-    if (OnRelease or OnOrder)
-        return false;
+    {
+        std::lock_guard<std::mutex> lock(s_objectLodQueueMtx);
 
-    // If we already have our data
-    if (root)
-        return true;
+        // if object is on release do nothing
+        // DO NOT RETURN A ROOT THAT MAY BE VANISHING, deleted by loader task
+        if (OnRelease or OnOrder)
+            return false;
 
-    // Mark as ordered
-    OnOrder = true;
-    // Put into Load List
-    CacheLoad[LoadIn] = WhoAmI();
-    // ring the in pointer, work on TEMP to avoid problems with ReleaseOut comparison in other thread
-    short Temp = LoadIn + 1;
+        // If we already have our data
+        if (root)
+            return true;
 
-    if (Temp >= (TheObjectLODsCount + CACHE_MARGIN))
-        Temp = 0;
+        // Mark as ordered
+        OnOrder = true;
+        // Put into Load List
+        CacheLoad[LoadIn] = WhoAmI();
+        // ring the in pointer
+        short Temp = LoadIn + 1;
 
-    LoadIn = Temp;
+        if (Temp >= (TheObjectLODsCount + CACHE_MARGIN))
+            Temp = 0;
+
+        LoadIn = Temp;
+    }
+
     // Kick the Loader
     // FRB - removing Wakeup is responsible for the VERY long load times
     TheLoader.WakeUp();
@@ -300,27 +329,29 @@ BOOL ObjectLOD::Fetch(void)
 
 
 // RED - Rewritten Object Loader
-// no more Mutex as they are causing stutters at load time
 
 void ObjectLOD::Unload(void)
 {
+    {
+        std::lock_guard<std::mutex> lock(s_objectLodQueueMtx);
 
-    // if nothing loaded or already on release, return
-    // Have to modify this or nothing is going to be released since Root is always 0x0
-    if (not root or OnRelease)
-        return;
+        // if nothing loaded or already on release, return
+        if ((not root and not hasDxModelId) or OnRelease)
+            return;
 
-    // Setup the Flag about Release
-    OnRelease = true;
-    // Put into Release List
-    CacheRelease[ReleaseIn] = WhoAmI();
-    // ring the in pointer, work on TEMP to avoid problems with ReleaseOut comparison in other thread
-    short Temp = ReleaseIn + 1;
+        // Setup the Flag about Release
+        OnRelease = true;
+        // Put into Release List
+        CacheRelease[ReleaseIn] = WhoAmI();
+        // ring the in pointer
+        short Temp = ReleaseIn + 1;
 
-    if (Temp >= (TheObjectLODsCount + CACHE_MARGIN))
-        Temp = 0;
+        if (Temp >= (TheObjectLODsCount + CACHE_MARGIN))
+            Temp = 0;
 
-    ReleaseIn = Temp;
+        ReleaseIn = Temp;
+    }
+
     // Kick the Loader
     TheLoader.WakeUp();
 }
@@ -377,6 +408,11 @@ DWORD ObjectLOD::Load(void)
             // Request the VB Manager to add the model in buffer - if object Allocated
             if (TheVbManager.SetupModel(DxID, LodBuffer, Header->VBClass))
             {
+                // Save the DX model ID directly on ObjectLOD so Free() never
+                // has to dereference `root` (which may already be freed by
+                // CDXVbManager::Release() or a shared-ID release).
+                dxModelId = DxID;
+                hasDxModelId = true;
                 // Update the Root from VB Manager
                 root = (BRoot*)TheVbManager.GetModelRoot(DxID);
                 // update flags and assert as good
@@ -403,10 +439,16 @@ void ObjectLOD::Free(void)
     if (gDebugLodID == 0)
         return;
 
-    // Release the textures
-    //TheDXEngine.UnLoadTextures(((DxDbHeader*)root)->Id);
-    // Release the model
-    TheVbManager.ReleaseModel(((DxDbHeader*)root)->Id);
+    // Release the model using the cached ID instead of dereferencing
+    // ((DxDbHeader*)root)->Id, which causes an access violation if `root`
+    // was already freed by CDXVbManager::Release() or a concurrent release.
+    if (hasDxModelId)
+    {
+        TheVbManager.ReleaseModel(dxModelId);
+        hasDxModelId = false;
+        dxModelId = 0;
+    }
+
     // clear the root
     root = NULL;
 
@@ -417,54 +459,75 @@ void ObjectLOD::Free(void)
 
 
 // RED - Rewritten Object Loader
-// no more Mutex as they are causing stutters at load time
 bool ObjectLOD::UpdateLods(void)
 {
+    if (not TheObjectLODs or not CacheLoad or not CacheRelease)
+        return false;
 
-    while (LoadIn not_eq LoadOut or ReleaseIn not_eq ReleaseOut)
+    for (;;)
     {
-        // if something to Load
-        if (LoadOut not_eq LoadIn)
+        short loadIdx = -1;
+        short releaseIdx = -1;
+
         {
-            // the amount of data loaded
-            DWORD LoadSize = 0;
-            // while( LoadSize < MAX_LOD_LOAD_SIZE and LoadOut not_eq LoadIn){
-            ObjectLOD& Lod = TheObjectLODs[CacheLoad[LoadOut++]];
+            std::lock_guard<std::mutex> lock(s_objectLodQueueMtx);
+            if (LoadOut not_eq LoadIn)
+            {
+                loadIdx = CacheLoad[LoadOut++];
+                if (LoadOut >= (TheObjectLODsCount + CACHE_MARGIN))
+                    LoadOut = 0;
+            }
+            else if (ReleaseOut not_eq ReleaseIn)
+            {
+                releaseIdx = CacheRelease[ReleaseOut++];
+                if (ReleaseOut >= (TheObjectLODsCount + CACHE_MARGIN))
+                    ReleaseOut = 0;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        if (loadIdx >= 0 and loadIdx < TheObjectLODsCount)
+        {
+            ObjectLOD& Lod = TheObjectLODs[loadIdx];
 
             if (not Lod.root and Lod.OnOrder)
-                LoadSize += Lod.Load(), Sleep(20);
+            {
+                Lod.Load();
+                Sleep(20);
+            }
 
-            // Load is done IN ANY CASE
-            Lod.OnOrder = false;
+            {
+                std::lock_guard<std::mutex> lock(s_objectLodQueueMtx);
+                Lod.OnOrder = false;
+            }
 
-            // ring the done pointer
-            if (LoadOut >= (TheObjectLODsCount + CACHE_MARGIN))
-                LoadOut = 0;
-
-            // }
             // * MANAGE ONLY 1 LOD PER CALL FRAME *
             if (RatedLoad)
                 return true;
         }
 
-        if (ReleaseIn not_eq ReleaseOut)
+        if (releaseIdx >= 0 and releaseIdx < TheObjectLODsCount)
         {
-            ObjectLOD& Lod = TheObjectLODs[CacheRelease[ReleaseOut++]];
+            ObjectLOD& Lod = TheObjectLODs[releaseIdx];
 
-            if (not F4IsBadReadPtr(Lod.root, sizeof(ObjectLOD)))
+            if ((Lod.root or Lod.hasDxModelId) and Lod.OnRelease)
             {
-                if (Lod.root and Lod.OnRelease)
-                    Lod.Free();
+                Lod.Free();
             }
             else
+            {
                 Lod.root = NULL;
+                Lod.hasDxModelId = false;
+                Lod.dxModelId = 0;
+            }
 
-            // Release is done IN ANY CASE
-            Lod.OnRelease = false;
-
-            // ring the done pointer
-            if (ReleaseOut >= (TheObjectLODsCount + CACHE_MARGIN))
-                ReleaseOut = 0;
+            {
+                std::lock_guard<std::mutex> lock(s_objectLodQueueMtx);
+                Lod.OnRelease = false;
+            }
 
             // * MANAGE ONLY 1 LOD PER CALL FRAME *
             if (RatedLoad)
@@ -472,7 +535,7 @@ bool ObjectLOD::UpdateLods(void)
         }
     }
 
-    // if here, nothing done, back is up to date
+    // if here, nothing done, bank is up to date
     return false;
 }
 

@@ -478,6 +478,9 @@ bool CDXVbManager::VBCheckForBuffer(DWORD ID, DWORD Class, DWORD nVertices)
 // if the model is not already present it disposes vertex buffer, Nodes List and mark the model as present
 bool CDXVbManager::SetupModel(DWORD ID, BYTE* Root, DWORD Class)
 {
+    if (ID >= MAX_MANAGED_MODELS)
+        return false;
+
     // Local Copy of data start
     DWORD* rt = (DWORD*)Root;
 
@@ -601,7 +604,7 @@ Failure:;
 //  This function just releases a Model and free the memory and VBuffer
 void CDXVbManager::ReleaseModel(DWORD ID)
 {
-    if (ID >= (WORD)TheObjectLODsCount)
+    if (ID >= MAX_MANAGED_MODELS or ID >= (DWORD)TheObjectLODsCount)
         return;
 
     // Exit if not a valid model

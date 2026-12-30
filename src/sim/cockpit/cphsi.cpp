@@ -732,7 +732,7 @@ CPHsiView::CPHsiView(ObjectInitStr *pobjectInitStr, HsiInitStr *phsiInitStr)
 CPHsiView::~CPHsiView(void)
 {
 
-    delete mpCompassCircle;
+    delete[] mpCompassCircle;
 
     //Wombat778 3-22-04 clean up buffers
     if (DisplayOptions.bRender2DCockpit)

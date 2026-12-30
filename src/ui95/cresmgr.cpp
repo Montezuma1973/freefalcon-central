@@ -127,7 +127,7 @@ void C_Resmgr::Cleanup()
 #ifdef USE_SH_POOLS
         MemFreePtr(Idx_);
 #else
-        delete Idx_;
+        delete[] Idx_;
 #endif
         Idx_ = NULL;
     }
@@ -137,7 +137,7 @@ void C_Resmgr::Cleanup()
 #ifdef USE_SH_POOLS
         MemFreePtr(Data_);
 #else
-        delete Data_;
+        delete[] Data_;
 #endif
         Data_ = NULL;
     }
@@ -398,7 +398,7 @@ void C_Resmgr::LoadData()
         return;
 
     if (Data_)
-        delete Data_;
+        delete[] Data_;
 
     strcpy(buffer, name_);
     strcat(buffer, ".rsc");
@@ -448,7 +448,7 @@ void C_Resmgr::UnloadData()
 {
     if (Data_)
     {
-        delete Data_;
+        delete[] Data_;
         Data_ = NULL;
     }
 }

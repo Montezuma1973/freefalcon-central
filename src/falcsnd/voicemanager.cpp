@@ -59,9 +59,9 @@ enum
 };
 
 
-HANDLE VMWakeEventHandle;
+HANDLE VMWakeEventHandle = NULL;
 BOOL killThread = FALSE;
-HANDLE hThread;
+HANDLE hThread = NULL;
 
 //FILE *debugFile = NULL;
 //FILE *debugEndFile = NULL;
@@ -278,17 +278,12 @@ void VoiceManager::CallVoiceThread(void)
         return;
     }
 
+    InterlockedExchange((volatile LONG *)&killThread, FALSE);
     hThread = (HANDLE)_beginthreadex(
         NULL, 0, (unsigned int(__stdcall *)(void *))VoiceManagementThread,
         (LPVOID)falconVoices, 0, (unsigned *)&dwIDThread);
 
-    if (hThread not_eq NULL)
-    {
-        // 2002-03-25 MN we need to set killThread to false if we opened a thread sucessfully because of theater switching, or we won't have voices
-        killThread = false;
-        CloseHandle(hThread);
-    }
-    else
+    if (hThread == NULL)
     {
         VMCleanup();
     }
@@ -1157,10 +1152,25 @@ void VoiceManager::VMCleanup(void)
 {
     int i;
 
-    killThread = TRUE;
-    SetEvent(VMWakeEventHandle);
+    InterlockedExchange((volatile LONG *)&killThread, TRUE);
+    if (VMWakeEventHandle not_eq NULL)
+    {
+        SetEvent(VMWakeEventHandle);
+    }
 
-    F4EnterCriticalSection(vmCriticalSection);
+    // Join the voice worker thread BEFORE freeing falconVoices, lhspPtr, or
+    // destroying vmCriticalSection so the worker never dereferences freed state.
+    if (hThread not_eq NULL)
+    {
+        WaitForSingleObject(hThread, 5000);
+        CloseHandle(hThread);
+        hThread = NULL;
+    }
+
+    if (vmCriticalSection not_eq NULL)
+    {
+        F4EnterCriticalSection(vmCriticalSection);
+    }
 
     if (voiceBufferQueue not_eq NULL)
     {
@@ -1176,7 +1186,7 @@ void VoiceManager::VMCleanup(void)
             voiceChannelQueue[i] = NULL;
         }
 
-        if (VM->decompQueue[i].conversations not_eq NULL)
+        if (VM and VM->decompQueue[i].conversations not_eq NULL)
         {
             delete[] VM->decompQueue[i].conversations;
             VM->decompQueue[i].conversations = NULL;
@@ -1184,18 +1194,28 @@ void VoiceManager::VMCleanup(void)
     }
 
     if (falconVoices not_eq NULL)
+    {
         delete[] falconVoices;
+        falconVoices = NULL;
+    }
 
-    falconVoices = NULL;
-    delete lhspPtr;
+    if (lhspPtr not_eq NULL)
+    {
+        delete lhspPtr;
+        lhspPtr = NULL;
+    }
 
-    F4LeaveCriticalSection(vmCriticalSection);
-
-    // edg: destroy critical section for voicemanager
     if (vmCriticalSection not_eq NULL)
     {
+        F4LeaveCriticalSection(vmCriticalSection);
         F4DestroyCriticalSection(vmCriticalSection);
         vmCriticalSection = NULL;
+    }
+
+    if (VMWakeEventHandle not_eq NULL)
+    {
+        CloseHandle(VMWakeEventHandle);
+        VMWakeEventHandle = NULL;
     }
 
     voiceMap.Close();

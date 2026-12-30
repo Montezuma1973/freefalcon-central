@@ -1,3 +1,4 @@
+#include <atomic>
 #include <windows.h>
 #include <process.h>
 #include "timerthread.h"
@@ -19,9 +20,9 @@ int remoteCompressionRequests;
 
 #define RT_FUNCTION_INTERVAL 20
 
-static HANDLE timerHandle;
-static BOOL timerRunning = FALSE;
-static unsigned timerThreadID;
+static HANDLE timerHandle = NULL;
+static std::atomic<bool> timerRunning{false};
+static unsigned timerThreadID = 0;
 
 static unsigned __stdcall timerThread(void)
 {
@@ -30,7 +31,7 @@ static unsigned __stdcall timerThread(void)
 
     timerRTFunction = GetTickCount();
 
-    while (timerRunning)
+    while (timerRunning.load(std::memory_order_acquire))
     {
         vuxRealTime = GetTickCount();
         delta = (vuxRealTime - lastStartTime);
@@ -65,8 +66,8 @@ static unsigned __stdcall timerThread(void)
 
 void beginTimer(void)
 {
-    ShiAssert(timerRunning == FALSE);
-    timerRunning = TRUE;
+    ShiAssert(not timerRunning.load(std::memory_order_acquire));
+    timerRunning.store(true, std::memory_order_release);
     timerHandle = (HANDLE)_beginthreadex(
         NULL, 0, (unsigned int(__stdcall *)(void *))timerThread, NULL, 0,
         &timerThreadID);
@@ -76,9 +77,13 @@ void beginTimer(void)
 
 void endTimer(void)
 {
-    timerRunning = FALSE;
-    WaitForSingleObject(timerHandle, INFINITE);
-    CloseHandle(timerHandle);
+    timerRunning.store(false, std::memory_order_release);
+    if (timerHandle)
+    {
+        WaitForSingleObject(timerHandle, INFINITE);
+        CloseHandle(timerHandle);
+        timerHandle = NULL;
+    }
 }
 
 #endif

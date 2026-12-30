@@ -1194,7 +1194,7 @@ int CampaignClass::LoadData(FILE *fp)
     bufhead = buffer = new uchar[size];
     fread(buffer, size, 1, fp);
     Decode(&buffer, &size);
-    delete bufhead;
+    delete[] bufhead;
     return 1;
 }
 
@@ -1211,7 +1211,7 @@ int CampaignClass::SaveData(FILE *fp)
         fwrite(&_t32, sizeof(int), 1, fp);
     } // #104: on-disk 32-bit long
     fwrite(buffer, size, 1, fp);
-    delete buffer;
+    delete[] buffer;
     return size;
 }
 
@@ -2345,7 +2345,7 @@ void CampaignClass::VerifySquadrons(int team)
     }
 
     NumAvailSquadrons = squadrons;
-    delete CampaignSquadronData;
+    delete[] CampaignSquadronData;
     CampaignSquadronData = newData;
 }
 
@@ -2353,7 +2353,7 @@ void CampaignClass::FreeSquadronData(void)
 {
     NumAvailSquadrons = 0;
     LastIndexNum = -1;
-    delete CampaignSquadronData;
+    delete[] CampaignSquadronData;
     CampaignSquadronData = NULL;
 }
 

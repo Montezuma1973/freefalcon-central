@@ -1,6 +1,7 @@
 /** @file Entity.cpp
 * Routines for loading an manipulating the entity class table and class data
 */
+#include <vector>
 #include "falclib.h"
 #include "entity.h"
 #include "classtbl.h"
@@ -1618,7 +1619,7 @@ void UpdateUnitCombatStatistics(void)
         }
     }
 
-    delete vhc;
+    delete[] vhc;
 }
 
 void UpdateObjectiveCombatStatistics(void)
@@ -1990,11 +1991,11 @@ public:
     int rackCT; // could be 0
     int stations;
     int swdCount;
-    int *swd;
+    std::vector<int> swd;
     int wIdCount;
-    int *wId;
+    std::vector<int> wId;
     int wClassCount;
-    int *wClass;
+    std::vector<int> wClass;
     int any; // anything goes here
     int flags;
     AList loadOrder;
@@ -2006,7 +2007,7 @@ public:
     RDLoadOrderNode(int Count);
     ~RDLoadOrderNode();
     int count;
-    int *loadOrder;
+    std::vector<int> loadOrder;
 };
 
 class RDRackNameNode : public ANode
@@ -2045,12 +2046,9 @@ RDRackNode::RDRackNode()
     rackCT = 0;
     stations = 0;
     swdCount = 0;
-    swd = 0;
     wIdCount = 0;
-    wId = 0;
     any = 0;
     wClassCount = 0;
-    wClass = 0;
     flags = RDF_EMERGENCY_JETT_RACK bitor RDF_SELECTIVE_JETT_RACK |
             RDF_EMERGENCY_JETT_WEAPON bitor RDF_SELECTIVE_JETT_WEAPON;
 }
@@ -2058,12 +2056,6 @@ RDRackNode::RDRackNode()
 
 RDRackNode::~RDRackNode()
 {
-    if (swd)
-        free(swd);
-
-    if (wId)
-        free(wId);
-
     RDLoadOrderNode *ron;
 
     while (ron = (RDLoadOrderNode *)loadOrder.RemHead())
@@ -2073,16 +2065,11 @@ RDRackNode::~RDRackNode()
 }
 
 RDLoadOrderNode::RDLoadOrderNode(int Count)
+    : count(Count), loadOrder(Count > 0 ? Count : 0)
 {
-    count = Count;
-    loadOrder = (int *)malloc(sizeof(int) * count);
 }
 
-RDLoadOrderNode::~RDLoadOrderNode()
-{
-    if (loadOrder)
-        free(loadOrder);
-}
+RDLoadOrderNode::~RDLoadOrderNode() = default;
 
 
 /*-------------------------------------*/
@@ -2248,13 +2235,8 @@ void RDLoadRackData(void)
                     l++;
                 }
 
-                rn->swd = (int *)malloc(sizeof(int) * l);
+                rn->swd.assign(i, i + l);
                 rn->swdCount = l;
-
-                for (l = 0; l < rn->swdCount; l++)
-                {
-                    rn->swd[l] = i[l];
-                }
             }
 
             On("addwid")
@@ -2273,13 +2255,8 @@ void RDLoadRackData(void)
                     l++;
                 }
 
-                rn->wId = (int *)malloc(sizeof(int) * l);
+                rn->wId.assign(i, i + l);
                 rn->wIdCount = l;
-
-                for (l = 0; l < rn->wIdCount; l++)
-                {
-                    rn->wId[l] = i[l];
-                }
             }
 
             On("racksmsname")
@@ -2336,13 +2313,8 @@ void RDLoadRackData(void)
                     l++;
                 }
 
-                rn->wClass = (int *)malloc(sizeof(int) * l);
+                rn->wClass.assign(i, i + l);
                 rn->wClassCount = l;
-
-                for (l = 0; l < rn->wClassCount; l++)
-                {
-                    rn->wClass[l] = i[l];
-                }
             }
 
             On("addany")
@@ -2486,7 +2458,7 @@ void RDCopyRackData(int count, RDPylonNode *pn, RDRackNode *rn, RDRackData *rd)
         if (count <= lon->count)
         {
             // loan the array to the HP
-            rd->loadOrder = lon->loadOrder;
+            rd->loadOrder = lon->loadOrder.data();
             lon = NULL;
         }
         else

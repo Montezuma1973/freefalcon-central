@@ -3023,7 +3023,7 @@ void LoadTroopMovementHistory()
                     }
 
                     hist->SetReady(1);
-                    delete filedata;
+                    delete[] filedata;
                     win->AddControl(hist);
                     recnum++;
                 }

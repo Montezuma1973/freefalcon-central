@@ -355,7 +355,7 @@ ACMITape::~ACMITape()
     // Delete Callsigns
     if (ACMI_Callsigns)
     {
-        delete ACMI_Callsigns;
+        delete[] ACMI_Callsigns;
         ACMI_Callsigns = NULL;
     }
 
@@ -514,7 +514,7 @@ void CleanupACMIImportPositionData(FILE *flightFile,
 
     if (Import_Callsigns)
     {
-        delete Import_Callsigns;
+        delete[] Import_Callsigns;
         Import_Callsigns = NULL;
         import_count = 0;
     }

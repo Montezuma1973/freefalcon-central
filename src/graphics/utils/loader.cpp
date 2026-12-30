@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <process.h>
 #include "loader.h"
+#include "f4raii.h"
 #include "objectlod.h"
 #include "texbank.h"
 #pragma warning(disable : 4127)
@@ -92,29 +93,23 @@ void Loader::Cleanup()
 {
     DWORD retval;
 
-    // Request that the loader shutdown
-    EnterCriticalSection(&cs_loaderQ);
-
-    shutDown = TRUE;
+    // Request that the loader shutdown, then release cs_loaderQ BEFORE waiting
+    // on the worker thread so MainLoop() cannot deadlock trying to acquire cs_loaderQ.
+    {
+        F4ScopedCriticalSection lock(cs_loaderQ);
+        shutDown = TRUE;
+    }
     SetEvent(WakeEventHandle);
 
-    //WakeUp();
-    // RED - Need to wait it is off
-    while (not stopped)
-        ;
-
-    LeaveCriticalSection(&cs_loaderQ);
-    SetEvent(WakeEventHandle);
-
-    // Wait for it to happen (5000 ms maximum)
-    // sfr: changed to infite. If we dont wait, CTD can happen
-    retval = WaitForSingleObject(threadHandle, INFINITE /*5000*/);
+    // Wait for the worker thread to exit completely before tearing down state
+    retval = WaitForSingleObject(threadHandle, INFINITE);
 
     // While debugging, die if we failed to kill the thread.  Later, ignore it.
     ShiAssert(retval == WAIT_OBJECT_0);
 
     // Close the handle to the thread so that it will be deallocated
     CloseHandle(threadHandle);
+    threadHandle = NULL;
 
     // Release any entries remaining in the request queue
     while (GetNextRequest())
@@ -122,6 +117,7 @@ void Loader::Cleanup()
 
     // Release the sychronization objects we've been using
     CloseHandle(WakeEventHandle);
+    WakeEventHandle = NULL;
     DeleteCriticalSection(&cs_loaderQ);
 }
 

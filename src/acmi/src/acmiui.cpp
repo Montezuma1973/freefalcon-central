@@ -24,6 +24,7 @@
 #include "acmitape.h"
 #include "acmiview.h"
 
+#include "graphics/include/objectlod.h"
 #include "graphics/dxengine/dxvbmanager.h"
 extern bool g_bUse_DX_Engine;
 
@@ -294,6 +295,7 @@ void CloseACMI()
     {
         // RED - Loader must be released after Objects release
         //TheLoader.Cleanup();
+        ObjectLOD::ReleaseLodList();
         TheVbManager.Release();
 
         win = gMainHandler->FindWindow(ACMI_RIGHT_WIN);

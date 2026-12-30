@@ -20,6 +20,8 @@ CPMirror::CPMirror(const ObjectInitStr &ois) : CPObject(&ois)
     mRend->Setup(mBuffer.get());
 }
 
+CPMirror::~CPMirror() = default;
+
 void CPMirror::Exec(SimBaseClass *simbase)
 {
     float xPos = 0.0F;

@@ -14,6 +14,7 @@ class CPMirror : public CPObject
 public:
     /** constructor receiving parsed information */
     explicit CPMirror(const ObjectInitStr &ois);
+    virtual ~CPMirror();
 
     // CPObject virtual interface
     virtual void Exec(SimBaseClass *);
@@ -22,8 +23,8 @@ public:
 private:
     /** renders the 3d mirror image */
     void RenderMirror(float left, float top, float right, float bottom);
-    std::auto_ptr<Render2D> mRend;
-    std::auto_ptr<ImageBuffer> mBuffer;
+    std::unique_ptr<Render2D> mRend;
+    std::unique_ptr<ImageBuffer> mBuffer;
 };
 
 #endif

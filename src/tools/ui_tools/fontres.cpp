@@ -84,7 +84,7 @@ void C_Fontmgr::Cleanup()
 
     if (fontTable_)
     {
-        delete fontTable_;
+        delete[] fontTable_;
         fontTable_ = NULL;
     }
 
@@ -92,7 +92,7 @@ void C_Fontmgr::Cleanup()
 
     if (kernList_)
     {
-        delete kernList_;
+        delete[] kernList_;
         kernList_ = NULL;
     }
 
@@ -100,7 +100,7 @@ void C_Fontmgr::Cleanup()
 
     if (fontData_)
     {
-        delete fontData_;
+        delete[] fontData_;
         fontData_ = NULL;
     }
 }

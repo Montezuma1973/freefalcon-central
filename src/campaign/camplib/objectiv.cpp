@@ -3143,7 +3143,7 @@ void SaveObjectiveDeltas(char *savefile)
         fwrite(&_t32, sizeof(int), 1, fp);
     } // #104: on-disk 32-bit long
     fwrite(cbuffer, csize, 1, fp);
-    delete cbuffer;
+    delete[] cbuffer;
     CloseCampFile(fp);
 }
 

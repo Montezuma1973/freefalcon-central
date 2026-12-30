@@ -213,7 +213,7 @@ _TCHAR *UI_WordWrap(C_Window *win, _TCHAR *str, long fontid, short width,
     if (str)
     {
         if (WordWrap)
-            delete WordWrap;
+            delete[] WordWrap;
 
         WordWrap = new _TCHAR[_tcslen(str) + 1];
         _tcscpy(WordWrap, str);
@@ -224,7 +224,7 @@ _TCHAR *UI_WordWrap(C_Window *win, _TCHAR *str, long fontid, short width,
     {
         if (NextPtr == NULL)
         {
-            delete WordWrap;
+            delete[] WordWrap;
             WordWrap = NULL;
             WordPtr = NULL;
             NextPtr = NULL;
@@ -237,7 +237,7 @@ _TCHAR *UI_WordWrap(C_Window *win, _TCHAR *str, long fontid, short width,
         {
             if (not _tcslen(WordPtr))
             {
-                delete WordWrap;
+                delete[] WordWrap;
                 WordWrap = NULL;
                 WordPtr = NULL;
                 NextPtr = NULL;

@@ -79,7 +79,7 @@ const struct VoiceMapper::namemap {
 VoiceMapper::~VoiceMapper()
 {
     if (voiceflags)
-        delete voiceflags;
+        delete[] voiceflags;
 }
 
 // read in the camp file definitions

@@ -177,7 +177,7 @@ tactical_mission::~tactical_mission(void)
 {
     if (filename)
     {
-        delete filename;
+        delete[] filename;
 
         filename = NULL;
     }

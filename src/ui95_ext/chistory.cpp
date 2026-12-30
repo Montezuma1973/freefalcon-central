@@ -31,6 +31,9 @@ long C_History::Size()
 
 void C_History::Setup(long ID, short type, short count)
 {
+    if (Data_)
+        Cleanup();
+
     SetID(ID);
     SetType(type);
     SetXY(0, 0);
@@ -45,7 +48,7 @@ void C_History::Cleanup()
 
     if (Data_)
     {
-        delete Data_;
+        delete[] Data_;
         Data_ = NULL;
     }
 }

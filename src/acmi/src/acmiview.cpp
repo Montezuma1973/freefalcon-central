@@ -57,6 +57,8 @@ ACMIView::ACMIView()
 {
     _platform = NULL;
     _win = NULL;
+    _pRTT = NULL;
+    _viewport.left = _viewport.top = _viewport.right = _viewport.bottom = 0;
 
     _tape = NULL;
     _entityUIMappings = NULL;
@@ -507,6 +509,18 @@ void ACMIView::InitGraphics(C_Window* win)
 
     _viewPoint = new RViewPoint;
 
+    extern bool g_bUseGpu;
+    ImageBuffer* target = gMainHandler->GetFront();
+
+    if (g_bUseGpu)
+    {
+        const int rw = target->targetXres();
+        const int rh = target->targetYres();
+        _pRTT = new ImageBuffer;
+        _pRTT->Setup(target->GetDisplayDevice(), rw, rh, SystemMem, None);
+        _pRTT->SetRttWantsDepth(true);
+        target = _pRTT;
+    }
 
     if (_doWireFrame == FALSE)
     {
@@ -514,7 +528,7 @@ void ACMIView::InitGraphics(C_Window* win)
                           PlayerOptions.MaxTerrainLevel(), 4,
                           DisplayOptions.bZBuffering); //JAM 30Dec03
 
-        _renderer->Setup(gMainHandler->GetFront(), _viewPoint);
+        _renderer->Setup(target, _viewPoint);
 
         // _renderer->SetTerrainTextureLevel( PlayerOptions.TextureLevel() );
         // _renderer->SetSmoothShadingMode( TRUE );//PlayerOptions.GouraudOn() );
@@ -531,7 +545,7 @@ void ACMIView::InitGraphics(C_Window* win)
     else
     {
         _viewPoint->Setup(20.0f * FEET_PER_KM, 0, 2, 0.0f);
-        _renderer->Setup(gMainHandler->GetFront(), _viewPoint);
+        _renderer->Setup(target, _viewPoint);
         // _renderer->SetTerrainTextureLevel(2);
         _renderer->SetHazeMode(FALSE);
         // _renderer->SetSmoothShadingMode(FALSE);
@@ -541,6 +555,11 @@ void ACMIView::InitGraphics(C_Window* win)
 
     sw = (float)gMainHandler->GetFront()->targetXres();
     sh = (float)gMainHandler->GetFront()->targetYres();
+
+    _viewport.left = win->GetX();
+    _viewport.top = win->GetY();
+    _viewport.right = win->GetX() + win->GetW();
+    _viewport.bottom = win->GetY() + win->GetH();
 
     l = -1.0f + ((float)win->GetX() / (sw * 0.5F));
     t = 1.0f - ((float)win->GetY() / (sh * 0.5F));
@@ -589,6 +608,14 @@ void ACMIView::StopGraphicsLoop()
             _renderer->Cleanup();
             delete _renderer;
             _renderer = NULL;
+        }
+
+        // Release RTT only AFTER _renderer->Cleanup() finishes with it
+        if (_pRTT)
+        {
+            _pRTT->Cleanup();
+            delete _pRTT;
+            _pRTT = NULL;
         }
 
         if (_viewPoint)

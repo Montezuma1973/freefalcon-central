@@ -1461,8 +1461,8 @@ AuxAeroData *AirframeAuxAeroRead(SimlibFileClass *inputFile)
 
 EngineData::~EngineData()
 {
-    delete mach;
-    delete alt;
+    delete[] mach;
+    delete[] alt;
     delete[] thrust[0];
     delete[] thrust[1];
     delete[] thrust[2];

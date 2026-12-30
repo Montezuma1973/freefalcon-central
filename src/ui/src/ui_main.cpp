@@ -1990,7 +1990,7 @@ void UI_Cleanup()
 
     if (gScreenShotEnabled and gScreenShotBuffer)
     {
-        delete gScreenShotBuffer;
+        delete[] gScreenShotBuffer;
         gScreenShotBuffer = NULL;
     }
 
