@@ -52,6 +52,8 @@ extern RViewPoint *tmpVpoint;
 extern ObjectPos *Objects;
 extern FeaturePos *Features;
 extern Drawable2D *Smoke;
+class IRenderBackend;
+extern IRenderBackend *g_pRenderBackend;
 
 int GraphicSettingMult = 1;
 
@@ -2032,7 +2034,11 @@ static void SaveValues(void)
         extern int g_nMsaaSamples, g_nVrResolutionScale, g_nAnisoSamples;
         extern bool g_bUseVulkan; // #104: render backend (0=DX12 / 1=Vulkan)
 #ifdef _WIN32
-        g_bUseVulkan = (DisplayOptions.nRenderer == 1);
+        // Backend (DX12 vs Vulkan) cannot hot-swap once a backend owns the HWND
+        // swapchain and live GPU textures/VBs. DisplayOptions.SaveOptions() below
+        // persists nRenderer to display.xml so the switch takes effect on restart.
+        if (!g_pRenderBackend)
+            g_bUseVulkan = (DisplayOptions.nRenderer == 1);
 #else
         g_bUseVulkan =
             true; // Linux: Vulkan is the only backend -- Apply must never turn it off (frozen menu)

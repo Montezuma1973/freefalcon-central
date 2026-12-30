@@ -695,12 +695,18 @@ static bool CreateSwapchain(VulkanBackend::Impl* m,
     ci.clipped = VK_TRUE;
     ci.oldSwapchain =
         oldSc; // #104: hand the retiring swapchain to the driver for a clean resize transition
-    if (vkCreateSwapchainKHR(m->device, &ci, nullptr, &m->swapchain) !=
-        VK_SUCCESS)
+    VkSwapchainKHR sc = VK_NULL_HANDLE;
+    if (vkCreateSwapchainKHR(m->device, &ci, nullptr, &sc) != VK_SUCCESS)
+    {
+        m->swapchain = VK_NULL_HANDLE;
         return false;
+    }
+    m->swapchain = sc;
 
     uint32_t n = 0;
     vkGetSwapchainImagesKHR(m->device, m->swapchain, &n, nullptr);
+    if (n == 0)
+        return false;
     m->scImages.resize(n);
     vkGetSwapchainImagesKHR(m->device, m->swapchain, &n, m->scImages.data());
 
@@ -1078,8 +1084,12 @@ bool VulkanBackend::Init(HWND hWnd, int nWidth, int nHeight, int /*nDepth*/,
         m->height = nHeight;
         if (!RecreateSwapchain(m))
         {
-            VKB_LOG("re-init swapchain failed (%dx%d)\n", nWidth, nHeight);
-            return false;
+            // Keep the live device/renderer alive; a transient 0x0 extent or
+            // window transition will retry on the next present via EnsureSwapchainReady.
+            m->resizeRequested = true;
+            VKB_LOG("re-init swapchain deferred (%dx%d) -- will retry on next present\n",
+                    nWidth, nHeight);
+            return true;
         }
         VKB_LOG("re-init OK: %dx%d, %zu images\n", nWidth, nHeight,
                 m->scImages.size());

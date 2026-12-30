@@ -825,6 +825,26 @@ bool DXContext::Init(HWND hWnd, int nWidth, int nHeight, int nDepth,
         // VulkanBackend+Renderer and return; the D3D12 block below is skipped. The window is the same Win32 HWND
         // either way (VulkanBackend builds a VK_KHR_win32_surface from it). If Vulkan init fails on Windows we
         // clear the flag and fall through to the (unchanged) D3D12 path.
+        // Guard against hot-switching between D3D12 and Vulkan mid-session on the
+        // same HWND: the existing backend still owns its swapchain and all live
+        // textures/VBs, and creating a Vulkan swapchain on an HWND with a live DXGI
+        // flip-model swapchain fails/crashes inside the GPU driver. Keep the active
+        // backend for this session; display.xml will apply the new choice on restart.
+#ifdef _WIN32
+        if (g_bUseVulkan && g_pD3D12Backend != NULL)
+        {
+            MonoPrint("DXContext::Init - D3D12 backend already active; restart "
+                      "required to switch to Vulkan\n");
+            g_bUseVulkan = false;
+        }
+        else if (!g_bUseVulkan && g_pVulkanBackend != NULL)
+        {
+            MonoPrint("DXContext::Init - Vulkan backend already active; restart "
+                      "required to switch to D3D12\n");
+            g_bUseVulkan = true;
+        }
+#endif
+
         if (g_bUseVulkan)
         {
             // Artscout - 2026 (#104): the window keeps its normal bordered style (WS_OVERLAPPEDWINDOW, as created). The
