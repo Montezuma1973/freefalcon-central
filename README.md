@@ -109,6 +109,50 @@ the game folder.
 For patch installer build run build_patch.cmd from installer directory. It will 
 take exe from game dir and other files from res subfolder inside installer dir.
 
+## Testing, Debug & Cheat Controls
+
+Command-line flags are parsed in `src/ui/src/winmain.cpp`, and runtime knobs live
+in `ffviper.cfg` (`src/ui/src/f4config.cpp`).
+
+### Cheats & Gameplay Test Flags
+
+| Flag | Effect |
+| --- | --- |
+| `-UA` | Unlimited ammo (`gUnlimitedAmmo++`). |
+| `-ef` | Toggles **EyeFly** free-camera mode (`eyeFlyEnabled`). |
+| `-repair` | Sets `RepairObjective = 1` (repairs campaign objectives). |
+| `-armageddon` | Sets `DestroyObjective = 1` (destroys campaign objectives). |
+| `-tacedit` | Enables full Tactical Engagement editing (`gTacticalFullEdit = 1`). |
+| `-smoke` | Keeps smoke trails (`flag_keep_smoke_trails = TRUE`). |
+| `-C` | Clears manual objective flags (`ClearObjManualFlags = 1`). |
+| `-g<N>` | Overrides `GraphicSettingMult` (minimum 1). |
+
+### Debug & Assertion Flags
+
+| Flag | Build | Effect |
+| --- | --- | --- |
+| `-noassert` | `DEBUG` only | Disables `F4SetAsserts` / `ShiSetAsserts`. |
+| `-nowarning` | `DEBUG` only | Disables `ShiSetWarnings`. |
+| `-hardcrash` | `DEBUG` only | Forces hard crashes on asserts (`F4SetHardCrash` / `ShiSetHardCrash`). |
+| `-resetpilots` | `DEBUG` only | Clears pilot info (`gClearPilotInfo = 1`). |
+| `-log` | All | Enables frame-rate logging (`log_frame_rate = TRUE`). |
+| `-mono` / `-nomono` | All | Enables/disables text-mode monochrome debug output. |
+| `-file` / `-event` | All | Toggles sim file/event logging (`SimDriver.doFile` / `doEvent`). |
+| `-nocockpitverifier` | All | Skips cockpit verification. |
+| `-writesndtbl` / `-writemissiontbl` | All | Dumps sound / mission tables. |
+
+### Display, Audio, Network & Startup Flags
+
+- **Display / Startup:** `-window`, `-nomovie`, `-hires`, `-noloader`, `-norsc` / `-usersc`, `-enumswdev`, `-notnl`.
+- **Input / Audio:** `-nosound`, `-nopete`, `-norudder`, `-nosmoothing`, `-numhats <N>`, `-head`, `-lgbk <callsign>`.
+- **Network Simulation:** `-latency <ms>`, `-drop <pct>`, `-bandwidth <n>` (`-bw`), `-mtu <n>`, `-ip <addr>`, `-port <n>`, `-session <n>`, `-hostidx <n>`, `-alive <ms>`, `-noUIcomms`, `-time`.
+
+### Runtime `ffviper.cfg` & Debugger Knobs
+
+- **Render / VR:** `UseD3D12`, `UseQuadViews`, `VrViewInstancing`, `g_bXrTurboMode`, `VrControllers`, `VrHandSkeleton`, `VrHandDump`, `VrRayFlipH` / `VrRayFlipV`, `VrDisplayIpd`.
+- **Fuel debug global:** `gFuelState` (`src/sim/airframe/airframe.cpp`) refills the player's fuel when set non-zero via debugger/runtime.
+- **Campaign / Map:** `LogCampMenu`, `CampFlotLine`, `CampMapFromTerrain`, `SupplyInterdiction`, `CampaignPackageTakeoffLock`.
+
 ## Contributing
 
 You can contribute to the project in various ways.
