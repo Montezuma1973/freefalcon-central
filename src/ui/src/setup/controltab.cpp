@@ -419,6 +419,23 @@ extern char
 extern int
     g_keyDevFilter; // #22 device filter (defined below, before KeystrokeCB)
 
+// Forward declarations for Flight Control axis auto-detect (defined below).
+static void CancelAxisAutodetect(C_Window *win, const char *statusMsg = NULL);
+static void SyncAxisAutodetectCancelVisibility(C_Window *win);
+static void InitFlightControlAutodetectUI(C_Window *win);
+static void AxisAutodetectPoll(void);
+static bool g_axDetActive = false;
+
+// Forward declarations for Controls Setup button auto-detect (defined below).
+static void CancelCtlBtnAutodetect(C_Window *win, const char *statusMsg = NULL);
+static void SyncCtlBtnAutodetectCancelVisibility(C_Window *win);
+static void InitControlsSetupAutodetectUI(C_Window *win);
+static void CtlBtnAutodetectPoll(void);
+static void UpdateFuncSelButton(C_Window *win, C_Button *Keycodes,
+                                C_Text *Mapping, C_Line *Vline, KeyMap &Map,
+                                int count);
+static bool g_ctlDetActive = false;
+
 void SetupControlTabsCB(long, short hittype, C_Base *control)
 {
     if (hittype not_eq C_TYPE_LMOUSEUP)
@@ -426,6 +443,11 @@ void SetupControlTabsCB(long, short hittype, C_Base *control)
 
     g_editPollReseed =
         true; // #51 tab changed -> re-baseline buttons for the INPUT field
+
+    if (g_axDetActive)
+        CancelAxisAutodetect((C_Window *)control->Parent_);
+    if (g_ctlDetActive)
+        CancelCtlBtnAutodetect((C_Window *)control->Parent_);
 
     int i = 1;
 
@@ -445,11 +467,16 @@ void SetupControlTabsCB(long, short hittype, C_Base *control)
     if (control->GetUserNumber(0) == 10002)
     {
         C_Window *w = (C_Window *)control->Parent_;
+        SyncAxisAutodetectCancelVisibility(w);
         UI95_RECT ca = w->GetClientArea(1);
         w->SetClientArea(ca.left, ca.top, ca.right - ca.left,
                          ca.bottom - ca.top, 1);
         w->ScanClientArea(1);
         w->RefreshClient(1);
+    }
+    else if (control->GetUserNumber(0) == 10005)
+    {
+        SyncCtlBtnAutodetectCancelVisibility((C_Window *)control->Parent_);
     }
 
     control->Parent_->RefreshWindow();
@@ -656,6 +683,9 @@ void AdvancedControlOKCB(long ID, short hittype, C_Base *control)
         return;
     }
 
+    CancelAxisAutodetect(gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN));
+    CancelCtlBtnAutodetect(gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN));
+
     /* this takes care of saving */
     AdvancedControlApplyCB(ID, hittype, control);
 
@@ -681,6 +711,9 @@ void AdvancedControlBackCB(long ID, short hittype, C_Base *control)
         ControlTab_KeepButtonAssignFront();
         return;
     }
+
+    CancelAxisAutodetect(gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN));
+    CancelCtlBtnAutodetect(gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN));
 
     AdvancedControlApplyCB(ID, hittype, control); // save axis changes
     CloseWindowCB(ID, hittype, control); // close the controls window
@@ -726,6 +759,9 @@ void AdvancedControlCancelCB(long ID, short hittype, C_Base *control)
         ControlTab_KeepButtonAssignFront();
         return;
     }
+
+    CancelAxisAutodetect(gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN));
+    CancelCtlBtnAutodetect(gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN));
 
     /* just quit without saving */
     CloseWindowCB(ID, hittype, control);
@@ -1210,6 +1246,9 @@ void AxisChangeCB(long, short hittype, C_Base *me)
     if (not win)
         return;
 
+    if (g_axDetActive)
+        CancelAxisAutodetect(win);
+
     // k now I figure we can start working ;)
 
     // looking in the keyboard itemdata for the index of the Axis I am in..
@@ -1380,6 +1419,690 @@ static C_Button *CloneAxisReverseButton(C_Window *win, long newID, long tmplID,
     return btn;
 }
 
+/************************************************************************/
+// Flight Control Axis Auto-Detect (cluster 10002):
+// Lets the user pick a controller (or "All Controllers"), click Detect
+// next to any Flight Control axis, move the physical axis, and have it
+// automatically assigned, saved, and reflected in the live value bar.
+/************************************************************************/
+static bool g_axDetPollInit = false;
+static int g_axDetTargetRow = -1;
+static int g_axDetDevice = -1; // -1 = All Controllers, else SIM_JOYSTICK1+k
+static long g_axDetBaseline[SIM_NUMDEVICES * 8] = {};
+static long g_axDetSpan[SIM_NUMDEVICES * 8] = {};
+static bool g_axDetCandidate[SIM_NUMDEVICES * 8] = {};
+static int g_axDetHoldCand = -1;
+static int g_axDetHoldCount = 0;
+
+static const float kAxDetMoveFrac = 0.22f; // 22% of full physical travel
+static const int kAxDetHoldPolls = 3; // consecutive ticks as top mover
+static const long kAxDetBidDropdown = 50300; // BID_DROPDOWN
+
+static const char *GetAxisDisplayName(GameAxis_t axis)
+{
+    switch (axis)
+    {
+    case AXIS_PITCH:
+        return "Pitch Axis";
+    case AXIS_ROLL:
+        return "Roll Axis";
+    case AXIS_YAW:
+        return "Rudder Axis";
+    case AXIS_THROTTLE:
+        return "Throttle Axis";
+    case AXIS_THROTTLE2:
+        return "Right Engine Throttle";
+    case AXIS_BRAKE_LEFT:
+        return "Left Toebrake";
+    case AXIS_BRAKE_RIGHT:
+        return "Right Toebrake";
+    default:
+        return "Axis";
+    }
+}
+
+static void GetSelectedControllerLabel(int devId, char *buf, size_t bufSz)
+{
+    if (!buf || bufSz == 0)
+        return;
+
+    if (devId >= SIM_JOYSTICK1 && devId < SIM_JOYSTICK1 + gTotalJoy &&
+        devId < SIM_NUMDEVICES && gDIDevNames[devId])
+    {
+        _snprintf(buf, bufSz - 1, "%s (%d)", gDIDevNames[devId],
+                  devId - SIM_JOYSTICK1);
+        buf[bufSz - 1] = '\0';
+    }
+    else
+    {
+        _snprintf(buf, bufSz - 1, "All Controllers");
+        buf[bufSz - 1] = '\0';
+    }
+}
+
+static void SetAutodetectStatus(C_Window *win, const char *msg, COLORREF color)
+{
+    if (!win || !msg)
+        return;
+
+    C_Text *st = (C_Text *)win->FindControl(SETUP_ADVANCED_AUTODETECT_STATUS);
+    if (st)
+    {
+        st->SetFGColor(color);
+        st->SetText(const_cast<char *>(msg));
+        st->Refresh();
+    }
+    win->RefreshClient(1);
+}
+
+static void UpdateAutodetectRowVisual(C_Window *win, int rowIdx, bool active)
+{
+    if (!win || rowIdx < 0 || rowIdx >= AXIS_MAX)
+        return;
+
+    C_Line *bg =
+        (C_Line *)win->FindControl(SETUP_ADVANCED_AUTODETECT_BG_BASE + rowIdx);
+    C_Box *box =
+        (C_Box *)win->FindControl(SETUP_ADVANCED_AUTODETECT_BOX_BASE + rowIdx);
+    C_Button *btn = (C_Button *)win->FindControl(
+        SETUP_ADVANCED_AUTODETECT_BTN_BASE + rowIdx);
+
+    if (bg)
+    {
+        bg->SetColor(active ? RGB(20, 120, 55) : RGB(65, 128, 173));
+        bg->Refresh();
+    }
+    if (box)
+    {
+        box->SetColor(active ? RGB(0, 255, 0) : RGB(200, 240, 250));
+        box->Refresh();
+    }
+    if (btn)
+    {
+        const char *lbl = active ? "Wait..." : "Detect";
+        btn->SetText(0, lbl);
+        btn->SetText(1, lbl);
+        btn->SetText(C_STATE_MOUSE, lbl);
+        btn->SetColor(0, active ? RGB(0, 255, 0) : RGB(230, 230, 230));
+        btn->SetColor(1, RGB(0, 255, 0));
+        btn->SetColor(C_STATE_MOUSE, RGB(0, 255, 0));
+        btn->Refresh();
+    }
+}
+
+static void SyncAxisAutodetectCancelVisibility(C_Window *win)
+{
+    if (!win)
+        return;
+
+    static const long kCancelIds[3] = {
+        SETUP_ADVANCED_AUTODETECT_CANCEL_BG,
+        SETUP_ADVANCED_AUTODETECT_CANCEL_BOX,
+        SETUP_ADVANCED_AUTODETECT_CANCEL_BTN,
+    };
+
+    for (int i = 0; i < 3; ++i)
+    {
+        C_Base *ctrl = win->FindControl(kCancelIds[i]);
+        if (!ctrl)
+            continue;
+        if (g_axDetActive)
+            ctrl->SetFlagBitOff(C_BIT_INVISIBLE);
+        else
+            ctrl->SetFlagBitOn(C_BIT_INVISIBLE);
+        ctrl->Refresh();
+    }
+}
+
+static void CancelAxisAutodetect(C_Window *win, const char *statusMsg)
+{
+    int prevRow = g_axDetTargetRow;
+    g_axDetActive = false;
+    g_axDetPollInit = false;
+    g_axDetTargetRow = -1;
+    g_axDetHoldCand = -1;
+    g_axDetHoldCount = 0;
+
+    if (!win)
+        return;
+
+    if (prevRow >= 0 && prevRow < AXIS_MAX)
+        UpdateAutodetectRowVisual(win, prevRow, false);
+
+    SyncAxisAutodetectCancelVisibility(win);
+
+    if (statusMsg)
+    {
+        SetAutodetectStatus(win, statusMsg, RGB(200, 240, 250));
+    }
+    else if (gTotalJoy <= 0)
+    {
+        SetAutodetectStatus(win, "No game controllers connected.",
+                            RGB(255, 190, 90));
+    }
+    else
+    {
+        SetAutodetectStatus(
+            win,
+            "Select a controller above and click Detect next to an axis to assign.",
+            RGB(200, 240, 250));
+    }
+}
+
+static void StartAxisAutodetect(C_Window *win, int rowIdx)
+{
+    if (!win || rowIdx < 0 || rowIdx >= AXIS_MAX)
+        return;
+
+    if (gTotalJoy <= 0)
+    {
+        SetAutodetectStatus(win, "No game controllers connected.",
+                            RGB(255, 190, 90));
+        return;
+    }
+
+    if (g_axDetActive && g_axDetTargetRow >= 0 && g_axDetTargetRow != rowIdx)
+        UpdateAutodetectRowVisual(win, g_axDetTargetRow, false);
+
+    g_axDetActive = true;
+    g_axDetTargetRow = rowIdx;
+    g_axDetPollInit = true;
+    g_axDetHoldCand = -1;
+    g_axDetHoldCount = 0;
+
+    UpdateAutodetectRowVisual(win, rowIdx, true);
+    SyncAxisAutodetectCancelVisibility(win);
+
+    char ctrlName[128];
+    GetSelectedControllerLabel(g_axDetDevice, ctrlName, sizeof(ctrlName));
+
+    char msg[256];
+    _snprintf(msg, sizeof(msg) - 1,
+              "Listening for %s on %s -- move axis now (ESC to cancel)",
+              GetAxisDisplayName(UIInputStuff[rowIdx].InGameAxis), ctrlName);
+    msg[sizeof(msg) - 1] = '\0';
+    SetAutodetectStatus(win, msg, RGB(0, 255, 0));
+}
+
+static void AxisAutodetectControllerCB(long, short hittype, C_Base *me)
+{
+    if (hittype not_eq C_TYPE_SELECT || !me)
+        return;
+
+    C_ListBox *lb = (C_ListBox *)me;
+    long devId = GetListBoxItemData(lb, 0);
+    if (devId < -1)
+        devId = -1;
+    g_axDetDevice = (int)devId;
+
+    C_Window *win = gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN);
+    if (g_axDetActive && g_axDetTargetRow >= 0 && win)
+    {
+        // Re-baseline immediately for the newly chosen controller.
+        g_axDetPollInit = true;
+        g_axDetHoldCand = -1;
+        g_axDetHoldCount = 0;
+
+        char ctrlName[128];
+        GetSelectedControllerLabel(g_axDetDevice, ctrlName, sizeof(ctrlName));
+        char msg[256];
+        _snprintf(msg, sizeof(msg) - 1,
+                  "Listening for %s on %s -- move axis now (ESC to cancel)",
+                  GetAxisDisplayName(UIInputStuff[g_axDetTargetRow].InGameAxis),
+                  ctrlName);
+        msg[sizeof(msg) - 1] = '\0';
+        SetAutodetectStatus(win, msg, RGB(0, 255, 0));
+    }
+}
+
+static void AxisAutodetectBtnCB(long, short hittype, C_Base *control)
+{
+    if (hittype not_eq C_TYPE_LMOUSEUP || !control)
+        return;
+
+    C_Window *win = gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN);
+    if (!win)
+        return;
+
+    int rowIdx = (int)control->GetUserNumber(0);
+    if (rowIdx < 0 || rowIdx >= AXIS_MAX)
+        return;
+
+    if (g_axDetActive && g_axDetTargetRow == rowIdx)
+    {
+        CancelAxisAutodetect(win, "Auto-detect cancelled.");
+        return;
+    }
+
+    StartAxisAutodetect(win, rowIdx);
+}
+
+static void AxisAutodetectCancelCB(long, short hittype, C_Base *)
+{
+    if (hittype not_eq C_TYPE_LMOUSEUP)
+        return;
+
+    CancelAxisAutodetect(gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN),
+                         "Auto-detect cancelled.");
+}
+
+static void PopulateAutodetectControllerList(C_ListBox *ctrlList)
+{
+    if (!ctrlList)
+        return;
+
+    ctrlList->RemoveAllItems();
+    ctrlList->AddItem(1, C_TYPE_ITEM, "All Controllers");
+    SetListBoxItemData(ctrlList, 1, 0, -1);
+
+    long selectId = 1;
+    for (int k = 0; k < gTotalJoy; ++k)
+    {
+        int devId = SIM_JOYSTICK1 + k;
+        if (devId >= SIM_NUMDEVICES)
+            break;
+
+        char label[128];
+        GetSelectedControllerLabel(devId, label, sizeof(label));
+        long itemId = 2 + k;
+        ctrlList->AddItem(itemId, C_TYPE_ITEM, label);
+        SetListBoxItemData(ctrlList, itemId, 0, devId);
+
+        if (g_axDetDevice == devId)
+            selectId = itemId;
+    }
+
+    if (selectId == 1)
+        g_axDetDevice = -1;
+
+    ctrlList->SetValue(selectId);
+    ctrlList->Refresh();
+}
+
+static void InitFlightControlAutodetectUI(C_Window *win)
+{
+    if (!win)
+        return;
+
+    // 1. Controller selector bar in the Flight Control header (cluster 10002,
+    // aligned with "SETTINGS FOR:" at y=132 just like "SEARCH BY ACTION:").
+    if (!win->FindControl(SETUP_ADVANCED_AUTODETECT_CTRL_LBL))
+    {
+        C_Text *lbl = new C_Text;
+        if (lbl)
+        {
+            lbl->Setup(SETUP_ADVANCED_AUTODETECT_CTRL_LBL, C_TYPE_LEFT);
+            lbl->SetXY(430, 132);
+            lbl->SetFont(BANK_GOTHIC_16);
+            lbl->SetFGColor(RGB(230, 230, 230));
+            lbl->SetFlagBitOn(C_BIT_ABSOLUTE bitor C_BIT_LEFT);
+            lbl->SetCluster(10002);
+            lbl->SetClient(0);
+            lbl->SetText("CONTROLLER:");
+            win->AddControl(lbl);
+        }
+    }
+
+    if (!win->FindControl(SETUP_ADVANCED_AUTODETECT_CTRL_BG))
+    {
+        C_Line *bg = new C_Line;
+        if (bg)
+        {
+            bg->Setup(SETUP_ADVANCED_AUTODETECT_CTRL_BG, 0);
+            bg->SetXYWH(570, 133, 266, 16);
+            bg->SetColor(RGB(65, 128, 173));
+            bg->SetFlagBitOn(C_BIT_ABSOLUTE);
+            bg->SetCluster(10002);
+            bg->SetClient(0);
+            win->AddControl(bg);
+        }
+    }
+
+    C_ListBox *ctrlList =
+        (C_ListBox *)win->FindControl(SETUP_ADVANCED_AUTODETECT_CTRL_LIST);
+    if (!ctrlList)
+    {
+        ctrlList = new C_ListBox;
+        if (ctrlList)
+        {
+            ctrlList->Setup(SETUP_ADVANCED_AUTODETECT_CTRL_LIST, 0,
+                            gMainHandler);
+            ctrlList->SetXYWH(570, 133, 265, 15);
+            ctrlList->SetFlagBitOn(C_BIT_ABSOLUTE);
+            ctrlList->SetCluster(10002);
+            ctrlList->SetClient(0);
+            ctrlList->SetFont(OCR_EXT_12);
+            ctrlList->SetNormColor(RGB(230, 230, 230));
+            ctrlList->SetSelColor(RGB(0, 255, 0));
+            ctrlList->SetLabelColor(RGB(230, 230, 230));
+            ctrlList->SetBgColor(RGB(0, 0, 0));
+            ctrlList->SetBarColor(RGB(65, 128, 173));
+            ctrlList->SetDropDown(kAxDetBidDropdown);
+            ctrlList->SetCursorID(CRSR_LIST_F16);
+            ctrlList->SetCallback(AxisAutodetectControllerCB);
+            win->AddControl(ctrlList);
+        }
+    }
+    PopulateAutodetectControllerList(ctrlList);
+
+    // 2. Per-axis "Detect" buttons for every row on the Flight Control tab (cluster 10002).
+    for (int i = 0; i < AXIS_MAX; ++i)
+    {
+        if (UIInputStuff[i].AxisLB == 0)
+            continue;
+
+        C_Base *row = win->FindControl(UIInputStuff[i].AxisLB);
+        if (!row || row->GetCluster() != 10002)
+            continue;
+
+        long rowY = row->GetY();
+        long rowClient = row->GetClient();
+        const long btnX = 168;
+        const long btnW = 50;
+        const long btnH = 16;
+
+        if (!win->FindControl(SETUP_ADVANCED_AUTODETECT_BG_BASE + i))
+        {
+            C_Line *bg = new C_Line;
+            if (bg)
+            {
+                bg->Setup(SETUP_ADVANCED_AUTODETECT_BG_BASE + i, 0);
+                bg->SetXYWH(btnX, rowY, btnW, btnH);
+                bg->SetColor(RGB(65, 128, 173));
+                bg->SetClient(rowClient);
+                bg->SetCluster(10002);
+                win->AddControl(bg);
+            }
+        }
+
+        if (!win->FindControl(SETUP_ADVANCED_AUTODETECT_BOX_BASE + i))
+        {
+            C_Box *box = new C_Box;
+            if (box)
+            {
+                box->Setup(SETUP_ADVANCED_AUTODETECT_BOX_BASE + i, 0);
+                box->SetXYWH(btnX, rowY, btnW, btnH);
+                box->SetColor(RGB(200, 240, 250));
+                box->SetClient(rowClient);
+                box->SetCluster(10002);
+                win->AddControl(box);
+            }
+        }
+
+        if (!win->FindControl(SETUP_ADVANCED_AUTODETECT_BTN_BASE + i))
+        {
+            C_Button *btn = new C_Button;
+            if (btn)
+            {
+                btn->Setup(SETUP_ADVANCED_AUTODETECT_BTN_BASE + i,
+                           C_TYPE_NORMAL, btnX + 4, rowY + 2);
+                btn->SetClient(rowClient);
+                btn->SetCluster(10002);
+                btn->SetFont(OCR_EXT_12);
+                btn->SetFlagBitOn(C_BIT_LEFT bitor C_BIT_ENABLED);
+                btn->SetFixedHotSpot(1);
+                btn->SetHotSpot(-4, -2, btnW - 4, btnH - 2);
+                btn->SetText(0, "Detect");
+                btn->SetText(1, "Detect");
+                btn->SetText(C_STATE_MOUSE, "Detect");
+                btn->SetColor(0, RGB(230, 230, 230));
+                btn->SetColor(1, RGB(0, 255, 0));
+                btn->SetColor(C_STATE_MOUSE, RGB(0, 255, 0));
+                btn->SetCursorID(CRSR_F16_ON);
+                btn->SetUserNumber(0, i);
+                btn->SetCallback(AxisAutodetectBtnCB);
+                win->AddControl(btn);
+            }
+        }
+    }
+
+    // 3. Status line + Cancel button below Right Toebrake (client 1, y=492).
+    if (!win->FindControl(SETUP_ADVANCED_AUTODETECT_STATUS))
+    {
+        C_Text *st = new C_Text;
+        if (st)
+        {
+            st->Setup(SETUP_ADVANCED_AUTODETECT_STATUS, C_TYPE_LEFT);
+            st->SetXY(168, 495);
+            st->SetFont(OCR_EXT_12);
+            st->SetFGColor(RGB(200, 240, 250));
+            st->SetFlagBitOn(C_BIT_LEFT);
+            st->SetClient(1);
+            st->SetCluster(10002);
+            win->AddControl(st);
+        }
+    }
+
+    if (!win->FindControl(SETUP_ADVANCED_AUTODETECT_CANCEL_BG))
+    {
+        C_Line *cbg = new C_Line;
+        if (cbg)
+        {
+            cbg->Setup(SETUP_ADVANCED_AUTODETECT_CANCEL_BG, 0);
+            cbg->SetXYWH(770, 492, 64, 18);
+            cbg->SetColor(RGB(140, 45, 45));
+            cbg->SetClient(1);
+            cbg->SetCluster(10002);
+            win->AddControl(cbg);
+        }
+    }
+
+    if (!win->FindControl(SETUP_ADVANCED_AUTODETECT_CANCEL_BOX))
+    {
+        C_Box *cbox = new C_Box;
+        if (cbox)
+        {
+            cbox->Setup(SETUP_ADVANCED_AUTODETECT_CANCEL_BOX, 0);
+            cbox->SetXYWH(770, 492, 64, 18);
+            cbox->SetColor(RGB(255, 150, 150));
+            cbox->SetClient(1);
+            cbox->SetCluster(10002);
+            win->AddControl(cbox);
+        }
+    }
+
+    if (!win->FindControl(SETUP_ADVANCED_AUTODETECT_CANCEL_BTN))
+    {
+        C_Button *cbtn = new C_Button;
+        if (cbtn)
+        {
+            cbtn->Setup(SETUP_ADVANCED_AUTODETECT_CANCEL_BTN, C_TYPE_NORMAL,
+                        778, 495);
+            cbtn->SetClient(1);
+            cbtn->SetCluster(10002);
+            cbtn->SetFont(OCR_EXT_12);
+            cbtn->SetFlagBitOn(C_BIT_LEFT bitor C_BIT_ENABLED);
+            cbtn->SetFixedHotSpot(1);
+            cbtn->SetHotSpot(-8, -3, 56, 15);
+            cbtn->SetText(0, "Cancel");
+            cbtn->SetText(1, "Cancel");
+            cbtn->SetText(C_STATE_MOUSE, "Cancel");
+            cbtn->SetColor(0, RGB(255, 230, 230));
+            cbtn->SetColor(1, RGB(255, 255, 255));
+            cbtn->SetColor(C_STATE_MOUSE, RGB(255, 255, 255));
+            cbtn->SetCursorID(CRSR_F16_ON);
+            cbtn->SetCallback(AxisAutodetectCancelCB);
+            win->AddControl(cbtn);
+        }
+    }
+
+    CancelAxisAutodetect(win);
+}
+
+static void AxisAutodetectPoll(void)
+{
+    if (!g_axDetActive || g_axDetTargetRow < 0 || g_axDetTargetRow >= AXIS_MAX)
+        return;
+
+    C_Window *win = gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN);
+    if (!win)
+    {
+        g_axDetActive = false;
+        g_axDetTargetRow = -1;
+        return;
+    }
+
+    const int maxAxes = SIM_NUMDEVICES * 8;
+
+    // First poll frame after arming: snapshot current raw values + ranges as baseline.
+    if (g_axDetPollInit)
+    {
+        for (int k = 0; k < maxAxes; ++k)
+        {
+            g_axDetCandidate[k] = false;
+            g_axDetBaseline[k] = 0;
+            g_axDetSpan[k] = 65535;
+        }
+
+        for (int k = 0; k < maxAxes && DIAxisNames[k].DXAxisName; ++k)
+        {
+            int dev = DIAxisNames[k].DXDeviceID;
+            int ax = DIAxisNames[k].DXAxisID;
+
+            if (dev < SIM_JOYSTICK1 || dev >= SIM_JOYSTICK1 + gTotalJoy ||
+                dev >= SIM_NUMDEVICES)
+                continue;
+            if (ax < 0 || ax >= 8)
+                continue;
+            if (g_axDetDevice >= SIM_JOYSTICK1 && dev != g_axDetDevice)
+                continue;
+            if (!gRawDeviceAxisValid[dev])
+                continue;
+
+            long rMin = 0, rMax = 65535;
+            if (!GetRawDeviceAxisRange(dev, ax, &rMin, &rMax))
+            {
+                rMin = DIAxisNames[k].isMapped ? -10000 : 0;
+                rMax = DIAxisNames[k].isMapped ? 10000 : 65535;
+            }
+
+            long span = rMax - rMin;
+            if (span < 100)
+                span = 65535;
+
+            g_axDetBaseline[k] = gRawDeviceAxisValues[dev][ax];
+            g_axDetSpan[k] = span;
+            g_axDetCandidate[k] = true;
+        }
+
+        g_axDetHoldCand = -1;
+        g_axDetHoldCount = 0;
+        g_axDetPollInit = false;
+        return;
+    }
+
+    int bestIdx = -1;
+    float bestFrac = 0.0f;
+
+    for (int k = 0; k < maxAxes && DIAxisNames[k].DXAxisName; ++k)
+    {
+        if (!g_axDetCandidate[k])
+            continue;
+
+        int dev = DIAxisNames[k].DXDeviceID;
+        int ax = DIAxisNames[k].DXAxisID;
+        if (!gRawDeviceAxisValid[dev])
+            continue;
+
+        long delta = gRawDeviceAxisValues[dev][ax] - g_axDetBaseline[k];
+        if (delta < 0)
+            delta = -delta;
+
+        float frac = (float)delta / (float)g_axDetSpan[k];
+        if (frac > bestFrac)
+        {
+            bestFrac = frac;
+            bestIdx = k;
+        }
+    }
+
+    if (bestIdx < 0 || bestFrac < kAxDetMoveFrac)
+    {
+        g_axDetHoldCand = -1;
+        g_axDetHoldCount = 0;
+        return;
+    }
+
+    if (bestIdx == g_axDetHoldCand)
+        g_axDetHoldCount++;
+    else
+    {
+        g_axDetHoldCand = bestIdx;
+        g_axDetHoldCount = 1;
+    }
+
+    if (g_axDetHoldCount < kAxDetHoldPolls)
+        return;
+
+    // Commit detected axis to UIInputStuff[g_axDetTargetRow].
+    int targetRow = g_axDetTargetRow;
+    int newDev = DIAxisNames[bestIdx].DXDeviceID;
+    int newAx = DIAxisNames[bestIdx].DXAxisID;
+    const char *axisLabel = DIAxisNames[bestIdx].DXAxisName;
+
+    // If another in-game axis was previously bound to this physical axis, unmap it first.
+    for (int other = 0; other < AXIS_MAX; ++other)
+    {
+        if (other == targetRow || UIInputStuff[other].AxisLB == 0)
+            continue;
+
+        if (UIInputStuff[other].theDeviceAxis->Device == newDev &&
+            UIInputStuff[other].theDeviceAxis->Axis == newAx)
+        {
+            UIInputStuff[other].theDeviceAxis->Device = -1;
+            UIInputStuff[other].theDeviceAxis->Axis = -1;
+
+            C_ListBox *otherLB =
+                (C_ListBox *)win->FindControl(UIInputStuff[other].AxisLB);
+            if (otherLB)
+            {
+                otherLB->SetValue(1); // TXT_KEYBOARD
+                otherLB->Refresh();
+            }
+        }
+    }
+
+    // Release target row's old physical axis (if it was bound to a different one).
+    int oldDev = UIInputStuff[targetRow].theDeviceAxis->Device;
+    int oldAx = UIInputStuff[targetRow].theDeviceAxis->Axis;
+    if (oldDev != -1 && oldAx != -1 && (oldDev != newDev || oldAx != newAx))
+    {
+        for (int j = 0; j < maxAxes && DIAxisNames[j].DXAxisName; ++j)
+        {
+            if (DIAxisNames[j].DXDeviceID == oldDev &&
+                DIAxisNames[j].DXAxisID == oldAx)
+            {
+                DIAxisNames[j].isMapped = false;
+                break;
+            }
+        }
+    }
+
+    DIAxisNames[bestIdx].isMapped = true;
+    UIInputStuff[targetRow].theDeviceAxis->Device = newDev;
+    UIInputStuff[targetRow].theDeviceAxis->Axis = newAx;
+
+    // Update all listboxes first so SaveAxisMappings inside AdvancedControlApplyCB
+    // reads the newly selected items, then apply & re-configure DirectInput ranges.
+    RePopulateAllListBoxes(win);
+    AdvancedControlApplyCB(0, C_TYPE_LMOUSEUP, 0);
+
+    char msg[256];
+    _snprintf(msg, sizeof(msg) - 1, "Assigned %s -> %s",
+              GetAxisDisplayName(UIInputStuff[targetRow].InGameAxis),
+              axisLabel ? axisLabel : "Axis");
+    msg[sizeof(msg) - 1] = '\0';
+
+    g_axDetActive = false;
+    g_axDetPollInit = false;
+    g_axDetTargetRow = -1;
+    g_axDetHoldCand = -1;
+    g_axDetHoldCount = 0;
+    UpdateAutodetectRowVisual(win, targetRow, false);
+    SyncAxisAutodetectCancelVisibility(win);
+    SetAutodetectStatus(win, msg, RGB(0, 255, 0));
+}
+
 void AdvancedControlCB(long, short hittype, C_Base *)
 {
 
@@ -1404,10 +2127,9 @@ void AdvancedControlCB(long, short hittype, C_Base *)
 
     // #53 declare client 2 (CONTROLS SETUP table area) here in code — a 3rd [CLIENTAREA] in
     // the .scf window header breaks the parse. x y WIDTH HEIGHT, fitted to the grey panel
-    // of WIN_SETUP_NEW (panel 161,125..860,688). Controls tagged [CLIENT] 2 then offset/clip
-    // to this rect and the table scrollbars work.
+    // of WIN_SETUP_NEW (panel 161,125..860,688) with room at y=652..684 for the Auto-Detect bar.
     win->SetClientArea(
-        163, 155, 682, 528,
+        163, 155, 682, 494,
         2); // 163 = TBL_LEFT; top 155 (header row at +2, data at +22)
 
     // #53 client 3 = MFD joystick-cal window (same 140x140 @273,273 as the old CONTROLLERS page in
@@ -1534,6 +2256,9 @@ void AdvancedControlCB(long, short hittype, C_Base *)
     CloneAxisReverseButton(win, SETUP_ADVANCED_REVERSE_THROTTLE2,
                            SETUP_ADVANCED_REVERSE_BRAKE_LEFT,
                            SETUP_ADVANCED_THROTTLE2_AXIS);
+
+    InitFlightControlAutodetectUI(win);
+    InitControlsSetupAutodetectUI(win);
 
     C_Button *button;
 
@@ -1952,6 +2677,8 @@ void RefreshJoystickCB(long, short, C_Base *)
 
     GetJoystickInput();
 
+    AxisAutodetectPoll(); // Flight Control axis auto-detect (when listening)
+    CtlBtnAutodetectPoll(); // Controls Setup button auto-detect (when listening)
     ButtonAssignAutodetectPoll(); // #18: button autodetect for the assign window (if open)
     ControlTab_KeepButtonAssignFront(); // Artscout - 2026: keep the modal assign dialog on top
 
@@ -3098,6 +3825,24 @@ BOOL KeystrokeCB(unsigned char DKScanCode, unsigned char,
 {
     if (DKScanCode == DIK_ESCAPE)
     {
+        // Cancel Flight Control axis auto-detect without closing the settings window.
+        if (g_axDetActive)
+        {
+            CancelAxisAutodetect(
+                gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN),
+                "Auto-detect cancelled.");
+            return TRUE;
+        }
+
+        // Cancel Controls Setup button auto-detect without closing the settings window.
+        if (g_ctlDetActive)
+        {
+            CancelCtlBtnAutodetect(
+                gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN),
+                "Auto-detect cancelled.");
+            return TRUE;
+        }
+
         // #22: ESC while the search field is active — clear text, reset the filter, release
         // focus (restore default key scanning) and do NOT close the settings window.
         C_Window *sw = gMainHandler->FindWindow(
@@ -4313,6 +5058,10 @@ void KeycodeCB(long ID, short hittype, C_Base *control)
     if (hittype not_eq C_TYPE_LMOUSEUP)
         return;
 
+    if (g_ctlDetActive)
+        CancelCtlBtnAutodetect(
+            gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN));
+
     // #53 the keyboard cell uses the cyan key-capture (KeystrokeCB binds the next key combo).
     // Device buttons are assigned via the device cells / assign window, NOT here — the assign
     // window's autodetect is joystick-only and cannot capture keyboard keys.
@@ -4373,13 +5122,14 @@ int AddUndisplayedKey(KeyMap &Map)
 // Artscout - 2026: table column geometry + device count, used by AddKeyMapLines below to clamp the
 // row separators to the table's real right border. Full definitions live further down (identical
 // macro redefinition is legal; the count is defined once here and shared).
+static int g_tblDevCount = 0;
+static int g_tblDevColW = 190;
 #ifndef DEVCOL_X0
-#define DEVCOL_X0 340
+#define DEVCOL_X0 296
 #endif
 #ifndef DEVCOL_W
-#define DEVCOL_W 200
+#define DEVCOL_W g_tblDevColW
 #endif
-static int g_tblDevCount = 0;
 
 int AddKeyMapLines(C_Window *win, C_Line *Hline, C_Line *Vline, int count)
 {
@@ -4534,12 +5284,12 @@ static int FindDeviceButtonForFunc(InputFunctionType func)
 #define KEYCOL_X                                                               \
     190 // #53 keyboard column x (matches KEYCODES template; +40 = wider FUNCTION column)
 #define DEVCOL_X0                                                              \
-    340 // X of the first device column (full device names; table h-scrolls)
+    296 // X of the first device column (compact keyboard col leaves 386px for devices)
 #define DEVCOL_W                                                               \
-    200 // width/step of a device column (wide enough for full device names)
+    g_tblDevColW // dynamic width per device column (fits up to 3 devices in 682px; 4+ h-scroll)
 #define TBL_MAX_DEVCOLS                                                        \
     14 // SIM_NUMDEVICES - SIM_JOYSTICK1 (max device columns)
-#define KEYCELL_W 135 // mouse-over/click width of the keyboard cell (150..285)
+#define KEYCELL_W 98 // mouse-over/click width of the keyboard cell (190..288)
 
 // #53 row height of the current table (= VLINE template height); used to size cell
 // mouse-over hotspots uniformly for keyboard and device cells.
@@ -4558,6 +5308,17 @@ static void RebuildTableDeviceList()
          dev < SIM_NUMDEVICES and g_tblDevCount < TBL_MAX_DEVCOLS; ++dev)
         if (gDIDevButtons[dev] > 0)
             g_tblDevs[g_tblDevCount++] = dev;
+
+    // Fit 1..3 button controllers side-by-side inside the 682px viewport (DEVCOL_X0=296);
+    // 4+ devices use 130px columns and scroll cleanly with the horizontal scrollbar.
+    if (g_tblDevCount <= 1)
+        g_tblDevColW = 200;
+    else if (g_tblDevCount == 2)
+        g_tblDevColW = 195;
+    else if (g_tblDevCount == 3)
+        g_tblDevColW = 132;
+    else
+        g_tblDevColW = 130;
 }
 
 // #53 0-based button number on a SPECIFIC device assigned to func, or -1 if none.
@@ -4847,6 +5608,10 @@ void DeviceCellCB(long, short hittype, C_Base *control)
     if (hittype not_eq C_TYPE_LMOUSEUP or not control)
         return;
 
+    if (g_ctlDetActive)
+        CancelCtlBtnAutodetect(
+            gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN));
+
     InputFunctionType func =
         (InputFunctionType)control->GetUserPtr(FUNCTION_PTR);
     int dev = control->GetUserNumber(DEVICE_IDX);
@@ -4857,6 +5622,729 @@ void DeviceCellCB(long, short hittype, C_Base *control)
     g_baOpenDevice =
         dev; // one-shot preselect consumed by OpenButtonAssignWindow
     OpenButtonAssignWindow(func, 0, 0);
+}
+
+/************************************************************************/
+// Controls Setup (cluster 10005) Inline Button Auto-Detect:
+// Lets the user pick a controller (or "All Controllers"), optionally
+// select a function in column 0, click Detect, and press any controller
+// button to assign it directly (or identify which function it is bound to).
+/************************************************************************/
+static bool g_ctlDetPollInit = false;
+static int g_ctlDetDevice = -1; // -1 = All Controllers, else SIM_JOYSTICK1+k
+static InputFunctionType g_ctlDetTargetFunc = NULL;
+static int g_ctlDetTargetCpId = -1;
+static int g_ctlDetTargetRow = -1;
+static char g_ctlDetTargetLabel[64] = "";
+static short g_ctlDetPrevDigital[SIMLIB_MAX_DIGITAL * SIM_NUMDEVICES] = {};
+static short g_ctlDetStable[SIMLIB_MAX_DIGITAL * SIM_NUMDEVICES] = {};
+static short g_ctlDetArmed[SIMLIB_MAX_DIGITAL * SIM_NUMDEVICES] = {};
+static int g_ctlDetRiseSeq = 0;
+static int g_ctlDetHoldDev = -1;
+static int g_ctlDetHoldBtn = -1;
+static int g_ctlDetHoldCount = 0;
+
+static void SetCtlDetStatus(C_Window *win, const char *msg, COLORREF color)
+{
+    if (!win || !msg)
+        return;
+
+    C_Text *st = (C_Text *)win->FindControl(SETUP_CTL_AUTODETECT_STATUS);
+    if (st)
+    {
+        st->SetFGColor(color);
+        st->SetText(const_cast<char *>(msg));
+        st->Refresh();
+    }
+    win->RefreshWindow();
+}
+
+static void UpdateCtlDetButtonVisual(C_Window *win, bool active)
+{
+    if (!win)
+        return;
+
+    C_Line *bg = (C_Line *)win->FindControl(SETUP_CTL_AUTODETECT_BG);
+    C_Box *box = (C_Box *)win->FindControl(SETUP_CTL_AUTODETECT_BOX);
+    C_Button *btn = (C_Button *)win->FindControl(SETUP_CTL_AUTODETECT_BTN);
+
+    if (bg)
+    {
+        bg->SetColor(active ? RGB(20, 120, 55) : RGB(65, 128, 173));
+        bg->Refresh();
+    }
+    if (box)
+    {
+        box->SetColor(active ? RGB(0, 255, 0) : RGB(200, 240, 250));
+        box->Refresh();
+    }
+    if (btn)
+    {
+        const char *lbl = active ? "Wait..." : "Detect";
+        btn->SetText(0, lbl);
+        btn->SetText(1, lbl);
+        btn->SetText(C_STATE_MOUSE, lbl);
+        btn->SetColor(0, active ? RGB(0, 255, 0) : RGB(230, 230, 230));
+        btn->SetColor(1, RGB(0, 255, 0));
+        btn->SetColor(C_STATE_MOUSE, RGB(0, 255, 0));
+        btn->Refresh();
+    }
+}
+
+static void SyncCtlBtnAutodetectCancelVisibility(C_Window *win)
+{
+    if (!win)
+        return;
+
+    static const long kCancelIds[3] = {
+        SETUP_CTL_AUTODETECT_CANCEL_BG,
+        SETUP_CTL_AUTODETECT_CANCEL_BOX,
+        SETUP_CTL_AUTODETECT_CANCEL_BTN,
+    };
+
+    for (int i = 0; i < 3; ++i)
+    {
+        C_Base *ctrl = win->FindControl(kCancelIds[i]);
+        if (!ctrl)
+            continue;
+        if (g_ctlDetActive)
+            ctrl->SetFlagBitOff(C_BIT_INVISIBLE);
+        else
+            ctrl->SetFlagBitOn(C_BIT_INVISIBLE);
+        ctrl->Refresh();
+    }
+}
+
+static void UpdateCtlDetPrompt(C_Window *win)
+{
+    if (!win)
+        return;
+
+    char ctrlName[96];
+    GetSelectedControllerLabel(g_ctlDetDevice, ctrlName, sizeof(ctrlName));
+
+    char msg[256];
+    if (g_ctlDetActive)
+    {
+        if (g_ctlDetTargetFunc && g_ctlDetTargetLabel[0])
+            _snprintf(msg, sizeof(msg) - 1,
+                      "Listening [%s] on %.28s -- press button (ESC)",
+                      g_ctlDetTargetLabel, ctrlName);
+        else
+            _snprintf(msg, sizeof(msg) - 1,
+                      "Listening on %.28s -- press any button (ESC)",
+                      ctrlName);
+        msg[sizeof(msg) - 1] = '\0';
+        SetCtlDetStatus(win, msg, RGB(0, 255, 0));
+    }
+    else if (g_ctlDetTargetFunc && g_ctlDetTargetLabel[0])
+    {
+        _snprintf(msg, sizeof(msg) - 1,
+                  "Selected: %.34s -- click Detect to assign button.",
+                  g_ctlDetTargetLabel);
+        msg[sizeof(msg) - 1] = '\0';
+        SetCtlDetStatus(win, msg, RGB(0, 255, 255));
+    }
+    else if (g_tblDevCount <= 0)
+    {
+        SetCtlDetStatus(win, "No controllers with buttons connected.",
+                        RGB(255, 190, 90));
+    }
+    else
+    {
+        SetCtlDetStatus(
+            win,
+            "Click a function + Detect to assign, or Detect to identify a button.",
+            RGB(200, 240, 250));
+    }
+}
+
+static void CancelCtlBtnAutodetect(C_Window *win, const char *statusMsg)
+{
+    g_ctlDetActive = false;
+    g_ctlDetPollInit = false;
+    g_ctlDetHoldDev = -1;
+    g_ctlDetHoldBtn = -1;
+    g_ctlDetHoldCount = 0;
+
+    if (!win)
+        return;
+
+    UpdateCtlDetButtonVisual(win, false);
+    SyncCtlBtnAutodetectCancelVisibility(win);
+
+    if (statusMsg)
+        SetCtlDetStatus(win, statusMsg, RGB(200, 240, 250));
+    else
+        UpdateCtlDetPrompt(win);
+}
+
+static void StartCtlBtnAutodetect(C_Window *win)
+{
+    if (!win)
+        return;
+
+    if (g_tblDevCount <= 0)
+    {
+        SetCtlDetStatus(win, "No controllers with buttons connected.",
+                        RGB(255, 190, 90));
+        return;
+    }
+
+    g_ctlDetActive = true;
+    g_ctlDetPollInit = true;
+    g_ctlDetHoldDev = -1;
+    g_ctlDetHoldBtn = -1;
+    g_ctlDetHoldCount = 0;
+
+    UpdateCtlDetButtonVisual(win, true);
+    SyncCtlBtnAutodetectCancelVisibility(win);
+    UpdateCtlDetPrompt(win);
+}
+
+static void CtlBtnAutodetectBtnCB(long, short hittype, C_Base *)
+{
+    if (hittype not_eq C_TYPE_LMOUSEUP)
+        return;
+
+    C_Window *win = gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN);
+    if (!win)
+        return;
+
+    if (g_ctlDetActive)
+        CancelCtlBtnAutodetect(win, "Auto-detect cancelled.");
+    else
+        StartCtlBtnAutodetect(win);
+}
+
+static void CtlBtnAutodetectCancelCB(long, short hittype, C_Base *)
+{
+    if (hittype not_eq C_TYPE_LMOUSEUP)
+        return;
+
+    CancelCtlBtnAutodetect(gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN),
+                           "Auto-detect cancelled.");
+}
+
+static void CtlBtnAutodetectControllerCB(long, short hittype, C_Base *me)
+{
+    if (hittype not_eq C_TYPE_SELECT || !me)
+        return;
+
+    C_ListBox *lb = (C_ListBox *)me;
+    long devId = GetListBoxItemData(lb, 0);
+    if (devId < -1)
+        devId = -1;
+    g_ctlDetDevice = (int)devId;
+
+    C_Window *win = gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN);
+    if (g_ctlDetActive && win)
+    {
+        g_ctlDetPollInit = true;
+        g_ctlDetHoldDev = -1;
+        g_ctlDetHoldBtn = -1;
+        g_ctlDetHoldCount = 0;
+        UpdateCtlDetPrompt(win);
+    }
+}
+
+static void FuncSelCB(long, short hittype, C_Base *control)
+{
+    if (hittype not_eq C_TYPE_LMOUSEUP || !control)
+        return;
+
+    C_Window *win = gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN);
+    if (!win)
+        return;
+
+    int prevRow = g_ctlDetTargetRow;
+    int row = (int)control->GetUserNumber(0);
+    InputFunctionType func =
+        (InputFunctionType)control->GetUserPtr(FUNCTION_PTR);
+    int cpId = (int)control->GetUserNumber(BUTTON_ID);
+
+    if (prevRow >= 0 && prevRow != row)
+    {
+        C_Text *prevTxt = (C_Text *)win->FindControl(MAPPING + prevRow);
+        if (prevTxt)
+        {
+            prevTxt->SetFGColor(RGB(200, 240, 250));
+            prevTxt->Refresh();
+        }
+    }
+
+    g_ctlDetTargetRow = row;
+    g_ctlDetTargetFunc = func;
+    g_ctlDetTargetCpId = cpId;
+    g_ctlDetTargetLabel[0] = '\0';
+
+    C_Text *curTxt = (C_Text *)win->FindControl(MAPPING + row);
+    if (curTxt)
+    {
+        if (curTxt->GetText())
+        {
+            strncpy(g_ctlDetTargetLabel, curTxt->GetText(),
+                    sizeof(g_ctlDetTargetLabel) - 1);
+            g_ctlDetTargetLabel[sizeof(g_ctlDetTargetLabel) - 1] = '\0';
+        }
+        curTxt->SetFGColor(RGB(0, 255, 255));
+        curTxt->Refresh();
+    }
+
+    win->RefreshClient(2);
+    UpdateCtlDetPrompt(win);
+}
+
+static void UpdateFuncSelButton(C_Window *win, C_Button *Keycodes,
+                                C_Text *Mapping, C_Line *Vline, KeyMap &Map,
+                                int count)
+{
+    if (!win || !Keycodes || !Mapping || !Vline)
+        return;
+
+    int rowH = Vline->GetH();
+    int y = Mapping->GetY() + rowH * count;
+    long id = SETUP_CTL_FUNCSEL_BASE + count;
+    C_Button *sel = (C_Button *)win->FindControl(id);
+
+    if (!sel)
+    {
+        sel = new C_Button;
+        if (!sel)
+            return;
+
+        sel->Setup(id, C_TYPE_NORMAL, Mapping->GetX(), y);
+        sel->SetClient(Keycodes->GetClient());
+        sel->SetGroup(Keycodes->GetGroup());
+        sel->SetCluster(Keycodes->GetCluster());
+        sel->SetFont(Keycodes->GetFont());
+        sel->SetFlags(Keycodes->GetFlags());
+        sel->SetText(0, "");
+        sel->SetCallback(FuncSelCB);
+        sel->SetFlagBitOn(C_BIT_ENABLED);
+        sel->SetFixedHotSpot(1);
+        sel->SetHotSpot(-2, 0, 180, g_tblRowH);
+        sel->SetMouseOverColor(RGB(255, 255, 255));
+        sel->SetMouseOverPerc(25);
+        win->AddControl(sel);
+    }
+    else
+    {
+        sel->SetXY(Mapping->GetX(), y);
+    }
+
+    sel->SetUserNumber(0, count);
+    sel->SetUserPtr(FUNCTION_PTR, (void *)Map.func);
+    sel->SetUserNumber(BUTTON_ID, Map.buttonId);
+
+    // Preserve highlight on the currently selected function across list rebuilds.
+    C_Text *txt = (C_Text *)win->FindControl(MAPPING + count);
+    if (txt)
+    {
+        if (g_ctlDetTargetFunc && Map.func == g_ctlDetTargetFunc)
+        {
+            g_ctlDetTargetRow = count;
+            txt->SetFGColor(RGB(0, 255, 255));
+        }
+        else
+        {
+            txt->SetFGColor(RGB(200, 240, 250));
+        }
+    }
+}
+
+static void PopulateCtlDetControllerList(C_ListBox *ctrlList)
+{
+    if (!ctrlList)
+        return;
+
+    ctrlList->RemoveAllItems();
+    ctrlList->AddItem(1, C_TYPE_ITEM, "All Controllers");
+    SetListBoxItemData(ctrlList, 1, 0, -1);
+
+    long selectId = 1;
+    int itemIdx = 0;
+    for (int k = 0; k < gTotalJoy; ++k)
+    {
+        int devId = SIM_JOYSTICK1 + k;
+        if (devId >= SIM_NUMDEVICES || gDIDevButtons[devId] <= 0)
+            continue;
+
+        char label[128];
+        GetSelectedControllerLabel(devId, label, sizeof(label));
+        long itemId = 2 + itemIdx++;
+        ctrlList->AddItem(itemId, C_TYPE_ITEM, label);
+        SetListBoxItemData(ctrlList, itemId, 0, devId);
+
+        if (g_ctlDetDevice == devId)
+            selectId = itemId;
+    }
+
+    if (selectId == 1)
+        g_ctlDetDevice = -1;
+
+    ctrlList->SetValue(selectId);
+    ctrlList->Refresh();
+}
+
+static void InitControlsSetupAutodetectUI(C_Window *win)
+{
+    if (!win)
+        return;
+
+    RebuildTableDeviceList();
+
+    if (!win->FindControl(SETUP_CTL_AUTODETECT_SEP))
+    {
+        C_Line *sep = new C_Line;
+        if (sep)
+        {
+            sep->Setup(SETUP_CTL_AUTODETECT_SEP, 0);
+            sep->SetXYWH(163, 653, 682, 1);
+            sep->SetColor(RGB(191, 191, 191));
+            sep->SetFlagBitOn(C_BIT_ABSOLUTE);
+            sep->SetCluster(10005);
+            sep->SetClient(0);
+            win->AddControl(sep);
+        }
+    }
+
+    if (!win->FindControl(SETUP_CTL_AUTODETECT_BG))
+    {
+        C_Line *bg = new C_Line;
+        if (bg)
+        {
+            bg->Setup(SETUP_CTL_AUTODETECT_BG, 0);
+            bg->SetXYWH(166, 660, 52, 18);
+            bg->SetColor(RGB(65, 128, 173));
+            bg->SetFlagBitOn(C_BIT_ABSOLUTE);
+            bg->SetCluster(10005);
+            bg->SetClient(0);
+            win->AddControl(bg);
+        }
+    }
+
+    if (!win->FindControl(SETUP_CTL_AUTODETECT_BOX))
+    {
+        C_Box *box = new C_Box;
+        if (box)
+        {
+            box->Setup(SETUP_CTL_AUTODETECT_BOX, 0);
+            box->SetXYWH(166, 660, 52, 18);
+            box->SetColor(RGB(200, 240, 250));
+            box->SetFlagBitOn(C_BIT_ABSOLUTE);
+            box->SetCluster(10005);
+            box->SetClient(0);
+            win->AddControl(box);
+        }
+    }
+
+    if (!win->FindControl(SETUP_CTL_AUTODETECT_BTN))
+    {
+        C_Button *btn = new C_Button;
+        if (btn)
+        {
+            btn->Setup(SETUP_CTL_AUTODETECT_BTN, C_TYPE_NORMAL, 171, 663);
+            btn->SetFlagBitOn(C_BIT_ABSOLUTE bitor C_BIT_LEFT bitor
+                              C_BIT_ENABLED);
+            btn->SetCluster(10005);
+            btn->SetClient(0);
+            btn->SetFont(OCR_EXT_12);
+            btn->SetFixedHotSpot(1);
+            btn->SetHotSpot(-5, -3, 47, 15);
+            btn->SetText(0, "Detect");
+            btn->SetText(1, "Detect");
+            btn->SetText(C_STATE_MOUSE, "Detect");
+            btn->SetColor(0, RGB(230, 230, 230));
+            btn->SetColor(1, RGB(0, 255, 0));
+            btn->SetColor(C_STATE_MOUSE, RGB(0, 255, 0));
+            btn->SetCursorID(CRSR_F16_ON);
+            btn->SetCallback(CtlBtnAutodetectBtnCB);
+            win->AddControl(btn);
+        }
+    }
+
+    if (!win->FindControl(SETUP_CTL_AUTODETECT_CTRL_BG))
+    {
+        C_Line *cbg = new C_Line;
+        if (cbg)
+        {
+            cbg->Setup(SETUP_CTL_AUTODETECT_CTRL_BG, 0);
+            cbg->SetXYWH(224, 661, 162, 16);
+            cbg->SetColor(RGB(65, 128, 173));
+            cbg->SetFlagBitOn(C_BIT_ABSOLUTE);
+            cbg->SetCluster(10005);
+            cbg->SetClient(0);
+            win->AddControl(cbg);
+        }
+    }
+
+    C_ListBox *ctrlList =
+        (C_ListBox *)win->FindControl(SETUP_CTL_AUTODETECT_CTRL_LIST);
+    if (!ctrlList)
+    {
+        ctrlList = new C_ListBox;
+        if (ctrlList)
+        {
+            ctrlList->Setup(SETUP_CTL_AUTODETECT_CTRL_LIST, 0, gMainHandler);
+            ctrlList->SetXYWH(224, 661, 161, 15);
+            ctrlList->SetFlagBitOn(C_BIT_ABSOLUTE);
+            ctrlList->SetCluster(10005);
+            ctrlList->SetClient(0);
+            ctrlList->SetFont(OCR_EXT_12);
+            ctrlList->SetNormColor(RGB(230, 230, 230));
+            ctrlList->SetSelColor(RGB(0, 255, 0));
+            ctrlList->SetLabelColor(RGB(230, 230, 230));
+            ctrlList->SetBgColor(RGB(0, 0, 0));
+            ctrlList->SetBarColor(RGB(65, 128, 173));
+            ctrlList->SetDropDown(kAxDetBidDropdown);
+            ctrlList->SetCursorID(CRSR_LIST_F16);
+            ctrlList->SetCallback(CtlBtnAutodetectControllerCB);
+            win->AddControl(ctrlList);
+        }
+    }
+    PopulateCtlDetControllerList(ctrlList);
+
+    if (!win->FindControl(SETUP_CTL_AUTODETECT_STATUS))
+    {
+        C_Text *st = new C_Text;
+        if (st)
+        {
+            st->Setup(SETUP_CTL_AUTODETECT_STATUS, C_TYPE_LEFT);
+            st->SetXY(392, 664);
+            st->SetFont(OCR_EXT_12);
+            st->SetFGColor(RGB(200, 240, 250));
+            st->SetFlagBitOn(C_BIT_ABSOLUTE bitor C_BIT_LEFT);
+            st->SetCluster(10005);
+            st->SetClient(0);
+            win->AddControl(st);
+        }
+    }
+
+    if (!win->FindControl(SETUP_CTL_AUTODETECT_CANCEL_BG))
+    {
+        C_Line *xbg = new C_Line;
+        if (xbg)
+        {
+            xbg->Setup(SETUP_CTL_AUTODETECT_CANCEL_BG, 0);
+            xbg->SetXYWH(786, 660, 58, 18);
+            xbg->SetColor(RGB(140, 45, 45));
+            xbg->SetFlagBitOn(C_BIT_ABSOLUTE);
+            xbg->SetCluster(10005);
+            xbg->SetClient(0);
+            win->AddControl(xbg);
+        }
+    }
+
+    if (!win->FindControl(SETUP_CTL_AUTODETECT_CANCEL_BOX))
+    {
+        C_Box *xbox = new C_Box;
+        if (xbox)
+        {
+            xbox->Setup(SETUP_CTL_AUTODETECT_CANCEL_BOX, 0);
+            xbox->SetXYWH(786, 660, 58, 18);
+            xbox->SetColor(RGB(255, 150, 150));
+            xbox->SetFlagBitOn(C_BIT_ABSOLUTE);
+            xbox->SetCluster(10005);
+            xbox->SetClient(0);
+            win->AddControl(xbox);
+        }
+    }
+
+    if (!win->FindControl(SETUP_CTL_AUTODETECT_CANCEL_BTN))
+    {
+        C_Button *xbtn = new C_Button;
+        if (xbtn)
+        {
+            xbtn->Setup(SETUP_CTL_AUTODETECT_CANCEL_BTN, C_TYPE_NORMAL, 792,
+                        663);
+            xbtn->SetFlagBitOn(C_BIT_ABSOLUTE bitor C_BIT_LEFT bitor
+                               C_BIT_ENABLED);
+            xbtn->SetCluster(10005);
+            xbtn->SetClient(0);
+            xbtn->SetFont(OCR_EXT_12);
+            xbtn->SetFixedHotSpot(1);
+            xbtn->SetHotSpot(-6, -3, 52, 15);
+            xbtn->SetText(0, "Cancel");
+            xbtn->SetText(1, "Cancel");
+            xbtn->SetText(C_STATE_MOUSE, "Cancel");
+            xbtn->SetColor(0, RGB(255, 230, 230));
+            xbtn->SetColor(1, RGB(255, 255, 255));
+            xbtn->SetColor(C_STATE_MOUSE, RGB(255, 255, 255));
+            xbtn->SetCursorID(CRSR_F16_ON);
+            xbtn->SetCallback(CtlBtnAutodetectCancelCB);
+            win->AddControl(xbtn);
+        }
+    }
+
+    g_ctlDetTargetFunc = NULL;
+    g_ctlDetTargetCpId = -1;
+    g_ctlDetTargetRow = -1;
+    g_ctlDetTargetLabel[0] = '\0';
+    CancelCtlBtnAutodetect(win);
+}
+
+static void CtlBtnAutodetectPoll(void)
+{
+    if (!g_ctlDetActive || g_baWindowOpen)
+        return;
+
+    C_Window *win = gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN);
+    if (!win)
+    {
+        g_ctlDetActive = false;
+        return;
+    }
+
+    if (g_ctlDetPollInit)
+    {
+        for (int i = 0; i < SIMLIB_MAX_DIGITAL * SIM_NUMDEVICES; ++i)
+        {
+            g_ctlDetPrevDigital[i] = (short)(IO.digital[i] != 0);
+            g_ctlDetStable[i] = 0;
+            g_ctlDetArmed[i] = 0; // arm only after observing released (ignores stuck switches)
+        }
+        g_ctlDetRiseSeq = 0;
+        g_ctlDetHoldDev = -1;
+        g_ctlDetHoldBtn = -1;
+        g_ctlDetHoldCount = 0;
+        g_ctlDetPollInit = false;
+        return;
+    }
+
+    int candDev = -1;
+    int candBtn = -1;
+    int candSeq = -1;
+
+    for (int k = 0; k < gTotalJoy; ++k)
+    {
+        int dev = SIM_JOYSTICK1 + k;
+        if (dev >= SIM_NUMDEVICES)
+            break;
+        if (g_ctlDetDevice >= SIM_JOYSTICK1 && dev != g_ctlDetDevice)
+            continue;
+
+        int cnt = gDIDevButtons[dev];
+        if (cnt <= 0)
+            continue;
+        if (cnt > SIMLIB_MAX_DIGITAL)
+            cnt = SIMLIB_MAX_DIGITAL;
+
+        int base = (dev - SIM_JOYSTICK1) * SIMLIB_MAX_DIGITAL;
+        for (int b = 0; b < cnt; ++b)
+        {
+            int idx = base + b;
+            short cur = (short)(IO.digital[idx] != 0);
+            if (!cur)
+            {
+                g_ctlDetArmed[idx] = 1;
+                g_ctlDetPrevDigital[idx] = 0;
+                g_ctlDetStable[idx] = 0;
+                continue;
+            }
+
+            if (!g_ctlDetPrevDigital[idx])
+            {
+                g_ctlDetPrevDigital[idx] = 1;
+                if (g_ctlDetArmed[idx])
+                    g_ctlDetStable[idx] = (short)(++g_ctlDetRiseSeq);
+            }
+
+            if (g_ctlDetArmed[idx] && g_ctlDetStable[idx] > candSeq)
+            {
+                candSeq = g_ctlDetStable[idx];
+                candDev = dev;
+                candBtn = b;
+            }
+        }
+    }
+
+    if (candDev < 0 || candBtn < 0)
+    {
+        g_ctlDetHoldDev = -1;
+        g_ctlDetHoldBtn = -1;
+        g_ctlDetHoldCount = 0;
+        return;
+    }
+
+    if (candDev == g_ctlDetHoldDev && candBtn == g_ctlDetHoldBtn)
+        g_ctlDetHoldCount++;
+    else
+    {
+        g_ctlDetHoldDev = candDev;
+        g_ctlDetHoldBtn = candBtn;
+        g_ctlDetHoldCount = 1;
+    }
+
+    if (g_ctlDetHoldCount < BA_HOLD_THRESHOLD)
+        return;
+
+    int base = (candDev - SIM_JOYSTICK1) * SIMLIB_MAX_DIGITAL;
+    int buttonId = base + candBtn;
+    const char *devName =
+        (candDev < SIM_NUMDEVICES && gDIDevNames[candDev]) ?
+            gDIDevNames[candDev] :
+            "Controller";
+
+    char msg[256];
+    if (g_ctlDetTargetFunc)
+    {
+        // Clear any previous button on this device bound to the same function
+        // so the table cell always reflects the newly detected button.
+        int cnt = gDIDevButtons[candDev];
+        if (cnt > SIMLIB_MAX_DIGITAL)
+            cnt = SIMLIB_MAX_DIGITAL;
+        for (int b = 0; b < cnt; ++b)
+        {
+            if (UserFunctionTable.GetButtonFunction(base + b, NULL) ==
+                g_ctlDetTargetFunc)
+                UserFunctionTable.SetButtonFunction(base + b, NULL, -1);
+        }
+
+        UserFunctionTable.SetButtonFunction(buttonId, g_ctlDetTargetFunc,
+                                            g_ctlDetTargetCpId);
+        KeyVar.Modified = TRUE;
+        SaveKeyMapList(PlayerOptions.GetKeyfile());
+        g_keyListPreserveScroll = true;
+        g_keyListNeedRebuild = true;
+
+        _snprintf(msg, sizeof(msg) - 1, "Assigned %.26s -> %.22s Btn %d",
+                  g_ctlDetTargetLabel[0] ? g_ctlDetTargetLabel : "Function",
+                  devName, candBtn + 1);
+        msg[sizeof(msg) - 1] = '\0';
+    }
+    else
+    {
+        InputFunctionType bound =
+            UserFunctionTable.GetButtonFunction(buttonId, NULL);
+        const char *boundName = "Unassigned";
+        if (bound)
+        {
+            int n = GetUserFunctionCount();
+            for (int fi = 0; fi < n; ++fi)
+            {
+                if (GetUserFunctionByIndex(fi) == bound)
+                {
+                    const char *nm = GetUserFunctionName(fi);
+                    const char *lbl = nm ? ControlsXml_GetLabel(nm) : NULL;
+                    boundName = (lbl && lbl[0]) ? lbl : (nm ? nm : "Assigned");
+                    break;
+                }
+            }
+        }
+        _snprintf(msg, sizeof(msg) - 1, "Detected: %.22s Btn %d -> %.28s",
+                  devName, candBtn + 1, boundName);
+        msg[sizeof(msg) - 1] = '\0';
+    }
+
+    g_ctlDetActive = false;
+    g_ctlDetPollInit = false;
+    g_ctlDetHoldDev = -1;
+    g_ctlDetHoldBtn = -1;
+    g_ctlDetHoldCount = 0;
+    UpdateCtlDetButtonVisual(win, false);
+    SyncCtlBtnAutodetectCancelVisibility(win);
+    SetCtlDetStatus(win, msg, RGB(0, 255, 0));
 }
 
 // #53 per-device columns for one table row: for every present device show the assigned
@@ -4889,6 +6377,8 @@ void UpdateDeviceCells(C_Window *win, C_Button *Keycodes, C_Line *Vline,
         if (cell)
         {
             cell->Refresh();
+            cell->SetXY(DEVCOL_X0 + vis * DEVCOL_W, y);
+            cell->SetHotSpot(-2, 0, DEVCOL_W - 14, g_tblRowH);
             // #53 keep reused cells uniformly bright green (color is otherwise only set on creation)
             cell->SetColor(C_STATE_0, RGB(0, 255, 0));
             cell->SetColor(C_STATE_1, RGB(0, 255, 0));
@@ -5009,8 +6499,14 @@ void BuildTableHeader(C_Window *win, C_Button *Keycodes, C_Text *Mapping)
             s_devHelpId[vis] = gStringMgr->AddText(dn);
         }
 
+        int maxChars = (DEVCOL_W - 16) / 7;
+        if (maxChars < 10)
+            maxChars = 10;
+        if (maxChars > 27)
+            maxChars = 27;
+
         char trunc[32];
-        sprintf(trunc, "%.27s", dn); // truncated to the column width
+        sprintf(trunc, "%.*s", maxChars, dn); // truncated to the column width
 
         long id = DEVHDR_BASE + vis;
         int x = DEVCOL_X0 + vis * DEVCOL_W;
@@ -5528,6 +7024,12 @@ int RemoveExcessControls(C_Window *win, int count)
         }
     }
 
+    if (win->FindControl(SETUP_CTL_FUNCSEL_BASE + count))
+    {
+        win->RemoveControl(SETUP_CTL_FUNCSEL_BASE + count);
+        retval = TRUE;
+    }
+
     //need to remove them if they exist
     return retval;
 }
@@ -5722,6 +7224,7 @@ int UpdateKeyMapList(char *fname, int flag)
         // #53 per-device button columns for this row (replaces the #52 Clear button;
         // clearing is now the right-click action on the keyboard cell, see KeycodeCB)
         UpdateDeviceCells(win, Keycodes, Vline, Map, count);
+        UpdateFuncSelButton(win, Keycodes, Mapping, Vline, Map, count);
 
         count++;
 
@@ -6023,6 +7526,7 @@ int CreateKeyMapList(char *filename)
         // #53 per-device columns (replaces the #52 Clear button; clear is now the right-click
         // context menu). Keeps the initial build consistent with UpdateKeyMapList.
         UpdateDeviceCells(win, Keycodes, Vline, Map, count);
+        UpdateFuncSelButton(win, Keycodes, Mapping, Vline, Map, count);
 
         count++;
 

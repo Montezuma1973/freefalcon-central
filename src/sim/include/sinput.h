@@ -138,6 +138,9 @@ extern int gDIDevButtons
 extern GUID gDIDevGUIDs
     [SIM_NUMDEVICES]; // device instance GUID (stable axis/button binding #19)
 extern DIDEVCAPS gCurJoyCaps;
+extern long gRawDeviceAxisValues[SIM_NUMDEVICES][8];
+extern bool gRawDeviceAxisValid[SIM_NUMDEVICES];
+bool GetRawDeviceAxisRange(int devId, int axisId, long* outMin, long* outMax);
 
 // Functions called by other modules
 BOOL SetupDIJoystick(HINSTANCE hInst, HWND hWnd);

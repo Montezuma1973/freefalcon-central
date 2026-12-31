@@ -64,6 +64,48 @@ enum
 unsigned int NumberOfPOVs =
     0; // Retro 26Dec2003, want to get rid of 1) gCurJoyCaps and 2) NumHats
 
+long gRawDeviceAxisValues[SIM_NUMDEVICES][8] = {};
+bool gRawDeviceAxisValid[SIM_NUMDEVICES] = {};
+
+bool GetRawDeviceAxisRange(int devId, int axisId, long* outMin, long* outMax)
+{
+    if (!outMin || !outMax)
+        return false;
+    *outMin = 0;
+    *outMax = 65535;
+    if (devId < SIM_JOYSTICK1 || devId >= SIM_NUMDEVICES || !gpDIDevice[devId])
+        return false;
+
+    DWORD ofs = 0;
+    switch (axisId)
+    {
+    case DX_XAXIS:   ofs = DIJOFS_X; break;
+    case DX_YAXIS:   ofs = DIJOFS_Y; break;
+    case DX_ZAXIS:   ofs = DIJOFS_Z; break;
+    case DX_RXAXIS:  ofs = DIJOFS_RX; break;
+    case DX_RYAXIS:  ofs = DIJOFS_RY; break;
+    case DX_RZAXIS:  ofs = DIJOFS_RZ; break;
+    case DX_SLIDER0: ofs = DIJOFS_SLIDER(0); break;
+    case DX_SLIDER1: ofs = DIJOFS_SLIDER(1); break;
+    default:
+        return false;
+    }
+
+    DIPROPRANGE diprg;
+    diprg.diph.dwSize = sizeof(diprg);
+    diprg.diph.dwHeaderSize = sizeof(diprg.diph);
+    diprg.diph.dwObj = ofs;
+    diprg.diph.dwHow = DIPH_BYOFFSET;
+    if (SUCCEEDED(gpDIDevice[devId]->GetProperty(DIPROP_RANGE, &diprg.diph)) &&
+        diprg.lMax > diprg.lMin)
+    {
+        *outMin = diprg.lMin;
+        *outMax = diprg.lMax;
+        return true;
+    }
+    return false;
+}
+
 void CallFunc(InputFunctionType theFunc, unsigned long val, int state,
               void* pButton); //Wombat778 03-06-04
 
@@ -313,6 +355,9 @@ void GetJoystickInput()
             device_axis_values[i][DX_RZAXIS] = joyState.lRz;
             device_axis_values[i][DX_SLIDER0] = joyState.rglSlider[0];
             device_axis_values[i][DX_SLIDER1] = joyState.rglSlider[1];
+            for (int a = 0; a < 8; ++a)
+                gRawDeviceAxisValues[i][a] = device_axis_values[i][a];
+            gRawDeviceAxisValid[i] = true;
             break;
         }
 
