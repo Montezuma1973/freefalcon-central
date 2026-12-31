@@ -122,7 +122,10 @@ struct VulkanRenderer::Impl
     unsigned long chromaArgb = 0;
     float chromaTol = 0;
     unsigned long fogArgb = 0;
-    float fogStart = 0, fogEnd = 1;
+    // Fog starts disabled (fogEnd <= fogStart) until 3D flight calls SetFog().
+    // Defaulting fogEnd=1 caused RecordObjectDraw to set FF_FOG (0..1 ft, black) on menu 3D
+    // viewers (Tactical Reference / Loadout) before the first 3D flight, fogging models solid black.
+    float fogStart = 0.0f, fogEnd = 0.0f;
     float alphaRef = 0;
     float matColor[4] = {1, 1, 1, 1};
     float matSpec[4] = {0, 0, 0, 0};

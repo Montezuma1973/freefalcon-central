@@ -23,6 +23,7 @@ extern C_Handler *gMainHandler;
 
 #include "graphics/dxengine/dxvbmanager.h"
 #include "graphics/dxengine/irenderbackend.h"
+#include "graphics/dxengine/common/irenderer.h"
 #include "graphics/include/fflog.h" // Artscout - 2026: menu texture diagnostic
 extern bool g_bUse_DX_Engine;
 
@@ -633,11 +634,15 @@ BOOL C_3dViewer::View3d(long ID)
             if (g_bUseGpu and m_pRTT)
             {
                 extern IRenderBackend *g_pRenderBackend;
+                extern IRenderer *g_pRenderer;
                 const int vw = viewport.right - viewport.left;
                 const int vh = viewport.bottom - viewport.top;
                 if (g_pRenderBackend and vw > 0 and vh > 0)
                     g_pRenderBackend->SetViewportRect(viewport.left,
                                                       viewport.top, vw, vh);
+                // Clear any leftover world fog range so menu 3D models are never fogged out.
+                if (g_pRenderer)
+                    g_pRenderer->SetFog(0, 0.0f, 0.0f);
             }
 
             // and the 3D display
