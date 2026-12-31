@@ -49,7 +49,7 @@ $manifest = [ordered]@{
     'openxr_loader.dll'                          = "build:openxr_loader.dll"
     'dxcompiler.dll'                             = "build:dxcompiler.dll"
     'dxil.dll'                                   = "build:dxil.dll"
-    'nvtt30205.dll'                              = "game:nvtt30205.dll"
+    'nvtt30205.dll'                              = "game-optional:nvtt30205.dll"
 
     # Artscout - 2026: the campaign's Add Package window. PACKAGE_WIN is already loaded by
     # CMN_SCF.LST, but the FF4 skin it draws with is named by no image list, so without these it
@@ -73,10 +73,11 @@ function Resolve-Entry {
     param([string] $Spec)
     $kind, $rel = $Spec -split ':', 2
     switch ($kind) {
-        'build' { return (Join-Path $BuildDir $rel) }
-        'repo'  { return (Join-Path $repo     $rel) }
-        'game'  { return (Join-Path $GameDir  $rel) }
-        default { throw "manifest entry has unknown source kind '$kind'" }
+        'build'         { return [pscustomobject]@{ Path = (Join-Path $BuildDir $rel); Optional = $false } }
+        'repo'          { return [pscustomobject]@{ Path = (Join-Path $repo     $rel); Optional = $false } }
+        'game'          { return [pscustomobject]@{ Path = (Join-Path $GameDir  $rel); Optional = $false } }
+        'game-optional' { return [pscustomobject]@{ Path = (Join-Path $GameDir  $rel); Optional = $true  } }
+        default         { throw "manifest entry has unknown source kind '$kind'" }
     }
 }
 
@@ -84,9 +85,10 @@ function Resolve-Entry {
 $resolved = [ordered]@{}
 $missing = @()
 foreach ($zipPath in $manifest.Keys) {
-    $src = Resolve-Entry $manifest[$zipPath]
-    if (Test-Path -LiteralPath $src -PathType Leaf) { $resolved[$zipPath] = $src }
-    else { $missing += "  {0,-44} <- {1}" -f $zipPath, $src }
+    $entry = Resolve-Entry $manifest[$zipPath]
+    if (Test-Path -LiteralPath $entry.Path -PathType Leaf) { $resolved[$zipPath] = $entry.Path }
+    elseif ($entry.Optional) { Write-Host "Skipping optional file (not present): $zipPath ($($entry.Path))" -ForegroundColor Yellow }
+    else { $missing += "  {0,-44} <- {1}" -f $zipPath, $entry.Path }
 }
 
 if ($missing.Count -gt 0) {
