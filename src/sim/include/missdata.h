@@ -2,6 +2,7 @@
 #define _MISSILE_DATA
 
 class SimlibFileClass;
+class FFJson;
 class MissileAeroData;
 class MissileInputData;
 class MissileRangeData;
@@ -29,4 +30,6 @@ MissileInputData *MissileInputRead(SimlibFileClass *);
 MissileRangeData *MissileRangeRead(SimlibFileClass *);
 MissileEngineData *MissileEngineRead(SimlibFileClass *);
 MissileAuxData *MissileAuxAeroRead(SimlibFileClass *inputFile);
+bool ReadMissileDatasetJson(const FFJson &root, MissileDataSetClass &dataset);
+FFJson SerializeMissileDatasetJson(const MissileDataSetClass &dataset);
 #endif

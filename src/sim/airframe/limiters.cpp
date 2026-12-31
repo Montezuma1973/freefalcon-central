@@ -1,5 +1,46 @@
 
 #include "limiters.h"
+#include "ffjson.h"
+
+#include <cstdlib>
+#include <cstring>
+
+static const char *const kLimiterKeyNames[NumLimiterTypes] = {
+    "NegGLimiter",
+    "PosGLimiter",
+    "RollRateLimiter",
+    "YawAlphaLimiter",
+    "YawRollRateLimiter",
+    "CatIIICommandType",
+    "CatIIIAOALimiter",
+    "CatIIIRollRateLimiter",
+    "CatIIIYawAlphaLimiter",
+    "CatIIIYawRollRateLimiter",
+    "PitchYawControlDamper",
+    "RollControlDamper",
+    "CommandType",
+    "LowSpeedOmega",
+    "StoresDrag",
+    "LowSpeedPitchDown",
+    "CatIIIMaxGs",
+    "AOALimiter",
+};
+
+static int FindLimiterKeyByName(const char *name)
+{
+    if (!name || !name[0])
+        return -1;
+    for (int k = 0; k < NumLimiterTypes; ++k)
+    {
+        if (_stricmp(kLimiterKeyNames[k], name) == 0)
+            return k;
+    }
+    char *endp = nullptr;
+    long idx = std::strtol(name, &endp, 10);
+    if (endp && *endp == '\0' && idx >= 0 && idx < NumLimiterTypes)
+        return static_cast<int>(idx);
+    return -1;
+}
 
 #ifdef USE_SH_POOLS
 MEM_POOL ThreePointLimiter::pool;
@@ -108,7 +149,7 @@ int LimiterMgrClass::ReadLimiters(SimlibFileClass *file, int dataset)
 
         if (limiterDatasets[dataset * NumLimiterTypes + key])
         {
-            delete limiterDatasets[dataset * numDatasets + key];
+            delete limiterDatasets[dataset * NumLimiterTypes + key];
             limiterDatasets[dataset * NumLimiterTypes + key] = NULL;
         }
 
@@ -153,6 +194,147 @@ int LimiterMgrClass::ReadLimiters(SimlibFileClass *file, int dataset)
     }
 
     return TRUE;
+}
+
+int LimiterMgrClass::ReadLimitersJson(const FFJson &obj, int dataset)
+{
+    if (dataset < 0 || dataset >= numDatasets || !obj.IsObject())
+        return FALSE;
+
+    for (const auto &kv : obj.AsObject())
+    {
+        int key = FindLimiterKeyByName(kv.first.c_str());
+        if (key < 0 || key >= NumLimiterTypes)
+            continue;
+
+        const FFJson &entry = kv.second;
+        if (!entry.IsObject())
+            continue;
+
+        const FFJson *jtype = entry.FindIgnoreCase("type");
+        if (!jtype)
+            continue;
+
+        int limiterType = -1;
+        if (jtype->IsString())
+        {
+            const std::string &ts = jtype->AsString();
+            if (_stricmp(ts.c_str(), "line") == 0)
+                limiterType = ltLine;
+            else if (_stricmp(ts.c_str(), "value") == 0)
+                limiterType = ltValue;
+            else if (_stricmp(ts.c_str(), "percent") == 0)
+                limiterType = ltPercent;
+            else if (_stricmp(ts.c_str(), "threePoint") == 0 ||
+                     _stricmp(ts.c_str(), "threePt") == 0)
+                limiterType = ltThreePt;
+            else if (_stricmp(ts.c_str(), "minMax") == 0)
+                limiterType = ltMinMax;
+        }
+        else if (jtype->IsNumber())
+        {
+            limiterType = jtype->AsInt(-1);
+        }
+
+        if (limiterType < 0)
+            continue;
+
+        int slot = dataset * NumLimiterTypes + key;
+        if (limiterDatasets[slot])
+        {
+            delete limiterDatasets[slot];
+            limiterDatasets[slot] = NULL;
+        }
+
+        switch (limiterType)
+        {
+        case ltLine:
+        {
+            const FFJson *pts = entry.FindIgnoreCase("points");
+            if (pts && pts->IsArray() && pts->Size() >= 2 &&
+                pts->At(0)->IsArray() && pts->At(0)->Size() >= 2 &&
+                pts->At(1)->IsArray() && pts->At(1)->Size() >= 2)
+            {
+                LineLimiter *lim = new LineLimiter;
+                lim->Setup(pts->At(0)->At(0)->AsFloat(),
+                           pts->At(0)->At(1)->AsFloat(),
+                           pts->At(1)->At(0)->AsFloat(),
+                           pts->At(1)->At(1)->AsFloat());
+                limiterDatasets[slot] = lim;
+            }
+            break;
+        }
+
+        case ltThreePt:
+        {
+            const FFJson *pts = entry.FindIgnoreCase("points");
+            if (pts && pts->IsArray() && pts->Size() >= 3 &&
+                pts->At(0)->IsArray() && pts->At(0)->Size() >= 2 &&
+                pts->At(1)->IsArray() && pts->At(1)->Size() >= 2 &&
+                pts->At(2)->IsArray() && pts->At(2)->Size() >= 2)
+            {
+                float x[3] = {pts->At(0)->At(0)->AsFloat(),
+                              pts->At(1)->At(0)->AsFloat(),
+                              pts->At(2)->At(0)->AsFloat()};
+                float y[3] = {pts->At(0)->At(1)->AsFloat(),
+                              pts->At(1)->At(1)->AsFloat(),
+                              pts->At(2)->At(1)->AsFloat()};
+                ThreePointLimiter *lim = new ThreePointLimiter;
+                lim->Setup(x, y);
+                limiterDatasets[slot] = lim;
+            }
+            break;
+        }
+
+        case ltValue:
+        {
+            const FFJson *jv = entry.FindIgnoreCase("value");
+            ValueLimiter *lim = new ValueLimiter;
+            lim->Setup(jv ? jv->AsFloat() : 0.0f);
+            limiterDatasets[slot] = lim;
+            break;
+        }
+
+        case ltPercent:
+        {
+            const FFJson *jp = entry.FindIgnoreCase("percent");
+            if (!jp)
+                jp = entry.FindIgnoreCase("value");
+            PercentLimiter *lim = new PercentLimiter;
+            lim->Setup(jp ? jp->AsFloat(1.0f) : 1.0f);
+            limiterDatasets[slot] = lim;
+            break;
+        }
+
+        case ltMinMax:
+        {
+            const FFJson *jmin = entry.FindIgnoreCase("min");
+            const FFJson *jmax = entry.FindIgnoreCase("max");
+            MinMaxLimiter *lim = new MinMaxLimiter;
+            lim->Setup(jmin ? jmin->AsFloat() : 0.0f,
+                       jmax ? jmax->AsFloat() : 0.0f);
+            limiterDatasets[slot] = lim;
+            break;
+        }
+        }
+    }
+
+    return TRUE;
+}
+
+FFJson LimiterMgrClass::SerializeLimitersJson(int dataset) const
+{
+    FFJson obj = FFJson::Object();
+    if (dataset < 0 || dataset >= numDatasets || !limiterDatasets)
+        return obj;
+
+    for (int key = 0; key < NumLimiterTypes; ++key)
+    {
+        Limiter *lim = limiterDatasets[dataset * NumLimiterTypes + key];
+        if (lim)
+            obj.Set(kLimiterKeyNames[key], lim->ToJson());
+    }
+    return obj;
 }
 
 int LimiterMgrClass::HasLimiter(int key, int dataset)
@@ -214,6 +396,11 @@ float Limiter::Limit(float x)
     return x;
 }
 
+FFJson Limiter::ToJson() const
+{
+    return FFJson::Object();
+}
+
 
 ////////////////////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -250,6 +437,23 @@ float LineLimiter::Limit(float x)
         return m * lowerX + b;
     else
         return m * x + b;
+}
+
+FFJson LineLimiter::ToJson() const
+{
+    FFJson obj = FFJson::Object();
+    obj.Set("type", "line");
+    FFJson pts = FFJson::Array();
+    FFJson p0 = FFJson::Array();
+    p0.Push(FFJson(lowerX));
+    p0.Push(FFJson(m * lowerX + b));
+    FFJson p1 = FFJson::Array();
+    p1.Push(FFJson(upperX));
+    p1.Push(FFJson(m * upperX + b));
+    pts.Push(std::move(p0));
+    pts.Push(std::move(p1));
+    obj.Set("points", std::move(pts));
+    return obj;
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////////
@@ -322,6 +526,27 @@ float ThreePointLimiter::Limit(float x)
         return m1 * x + b1;
 }
 
+FFJson ThreePointLimiter::ToJson() const
+{
+    FFJson obj = FFJson::Object();
+    obj.Set("type", "threePoint");
+    FFJson pts = FFJson::Array();
+    FFJson p0 = FFJson::Array();
+    p0.Push(FFJson(lowerX));
+    p0.Push(FFJson(m1 * lowerX + b1));
+    FFJson p1 = FFJson::Array();
+    p1.Push(FFJson(middleX));
+    p1.Push(FFJson(m1 * middleX + b1));
+    FFJson p2 = FFJson::Array();
+    p2.Push(FFJson(upperX));
+    p2.Push(FFJson(m2 * upperX + b2));
+    pts.Push(std::move(p0));
+    pts.Push(std::move(p1));
+    pts.Push(std::move(p2));
+    obj.Set("points", std::move(pts));
+    return obj;
+}
+
 /////////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -347,6 +572,14 @@ void ValueLimiter::Setup(float newValue)
 float ValueLimiter::Limit(float)
 {
     return value;
+}
+
+FFJson ValueLimiter::ToJson() const
+{
+    FFJson obj = FFJson::Object();
+    obj.Set("type", "value");
+    obj.Set("value", FFJson(value));
+    return obj;
 }
 
 /////////////////////////////////////////////////////////////////////////////////////////////////
@@ -377,6 +610,15 @@ float MinMaxLimiter::Limit(float x)
     return min(maximum, max(x, minimum));
 }
 
+FFJson MinMaxLimiter::ToJson() const
+{
+    FFJson obj = FFJson::Object();
+    obj.Set("type", "minMax");
+    obj.Set("min", FFJson(minimum));
+    obj.Set("max", FFJson(maximum));
+    return obj;
+}
+
 /////////////////////////////////////////////////////////////////////////////////////////////////
 /////////////////////////////////////////////////////////////////////////////////////////////////
 
@@ -401,4 +643,12 @@ void PercentLimiter::Setup(float newPercent)
 float PercentLimiter::Limit(float x)
 {
     return x * percent;
+}
+
+FFJson PercentLimiter::ToJson() const
+{
+    FFJson obj = FFJson::Object();
+    obj.Set("type", "percent");
+    obj.Set("percent", FFJson(percent));
+    return obj;
 }

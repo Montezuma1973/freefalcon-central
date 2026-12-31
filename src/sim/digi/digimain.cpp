@@ -33,7 +33,10 @@ extern MEM_POOL gReadInMemPool;
 extern float g_fAGSlowMoverSpeed; // Cobra
 extern bool g_bwoeir; // FRB
 
+#include "ffjson.h"
+
 #define MANEUVER_DATA_FILE "sim/acdata/brain/mnvrdata.dat"
+#define MANEUVER_DATA_JSON "sim/acdata/brain/mnvrdata.json"
 DigitalBrain::ManeuverChoiceTable
     DigitalBrain::maneuverData[DigitalBrain::NumMnvrClasses]
                               [DigitalBrain::NumMnvrClasses] = {0,  0,  0,
@@ -813,6 +816,145 @@ void DigitalBrain::ReadManeuverData(void)
     SimlibFileClass* mnvrFile;
     char fileType;
 
+    // Try mnvrdata.json first; fall back to mnvrdata.dat.
+    {
+        FFJson root;
+        if (FFJsonLoadSimFile(MANEUVER_DATA_JSON, root) && root.IsObject())
+        {
+            const FFJson* classes = root.FindIgnoreCase("classes");
+            if (classes && classes->IsArray() &&
+                static_cast<int>(classes->Size()) >= NumMnvrClasses)
+            {
+                for (int i = 0; i < NumMnvrClasses; ++i)
+                {
+                    const FFJson* cls = classes->At(static_cast<size_t>(i));
+                    if (!cls || !cls->IsObject())
+                        continue;
+
+                    const FFJson* jflags = cls->FindIgnoreCase("flags");
+                    if (jflags && jflags->IsString())
+                    {
+                        unsigned int hexVal = 0;
+                        sscanf(jflags->AsString().c_str(), "%x", &hexVal);
+                        memcpy(&maneuverClassData[i], &hexVal,
+                               sizeof(maneuverClassData[i]));
+                    }
+                    else if (jflags && jflags->IsNumber())
+                    {
+                        unsigned int uVal =
+                            static_cast<unsigned int>(jflags->AsInt64(0));
+                        memcpy(&maneuverClassData[i], &uVal,
+                               sizeof(maneuverClassData[i]));
+                    }
+
+                    const FFJson* jmat = cls->FindIgnoreCase("matchups");
+                    for (int j = 0; j < NumMnvrClasses; ++j)
+                    {
+                        const FFJson* m =
+                            (jmat && jmat->IsArray() &&
+                             static_cast<size_t>(j) < jmat->Size()) ?
+                                jmat->At(static_cast<size_t>(j)) :
+                                nullptr;
+
+                        const FFJson* jint =
+                            (m && m->IsObject()) ?
+                                m->FindIgnoreCase("intercepts") :
+                                nullptr;
+                        const FFJson* jmrg =
+                            (m && m->IsObject()) ? m->FindIgnoreCase("merges") :
+                                                   nullptr;
+                        const FFJson* jrct =
+                            (m && m->IsObject()) ? m->FindIgnoreCase("reacts") :
+                                                   nullptr;
+
+                        maneuverData[i][j].numIntercepts =
+                            (jint && jint->IsArray()) ?
+                                static_cast<char>(jint->Size()) :
+                                0;
+                        if (maneuverData[i][j].numIntercepts)
+                        {
+#ifdef USE_SH_POOLS
+                            maneuverData[i][j].intercept =
+                                (BVRInterceptType*)MemAllocPtr(
+                                    gReadInMemPool,
+                                    sizeof(BVRInterceptType) *
+                                        maneuverData[i][j].numIntercepts,
+                                    0);
+#else
+                            maneuverData[i][j].intercept = new BVRInterceptType
+                                [maneuverData[i][j].numIntercepts];
+#endif
+                            for (int k = 0;
+                                 k < maneuverData[i][j].numIntercepts; ++k)
+                                maneuverData[i][j].intercept[k] =
+                                    (BVRInterceptType)jint->At(k)->AsInt();
+                        }
+                        else
+                        {
+                            maneuverData[i][j].intercept = NULL;
+                        }
+
+                        maneuverData[i][j].numMerges =
+                            (jmrg && jmrg->IsArray()) ?
+                                static_cast<char>(jmrg->Size()) :
+                                0;
+                        if (maneuverData[i][j].numMerges)
+                        {
+#ifdef USE_SH_POOLS
+                            maneuverData[i][j].merge =
+                                (WVRMergeManeuverType*)MemAllocPtr(
+                                    gReadInMemPool,
+                                    sizeof(WVRMergeManeuverType) *
+                                        maneuverData[i][j].numMerges,
+                                    0);
+#else
+                            maneuverData[i][j].merge = new WVRMergeManeuverType
+                                [maneuverData[i][j].numMerges];
+#endif
+                            for (int k = 0; k < maneuverData[i][j].numMerges;
+                                 ++k)
+                                maneuverData[i][j].merge[k] =
+                                    (WVRMergeManeuverType)jmrg->At(k)->AsInt();
+                        }
+                        else
+                        {
+                            maneuverData[i][j].merge = NULL;
+                        }
+
+                        maneuverData[i][j].numReacts =
+                            (jrct && jrct->IsArray()) ?
+                                static_cast<char>(jrct->Size()) :
+                                0;
+                        if (maneuverData[i][j].numReacts)
+                        {
+#ifdef USE_SH_POOLS
+                            maneuverData[i][j].spikeReact =
+                                (SpikeReactionType*)MemAllocPtr(
+                                    gReadInMemPool,
+                                    sizeof(SpikeReactionType) *
+                                        maneuverData[i][j].numReacts,
+                                    0);
+#else
+                            maneuverData[i][j].spikeReact =
+                                new SpikeReactionType
+                                    [maneuverData[i][j].numReacts];
+#endif
+                            for (int k = 0; k < maneuverData[i][j].numReacts;
+                                 ++k)
+                                maneuverData[i][j].spikeReact[k] =
+                                    (SpikeReactionType)jrct->At(k)->AsInt();
+                        }
+                        else
+                        {
+                            maneuverData[i][j].spikeReact = NULL;
+                        }
+                    }
+                }
+                return;
+            }
+        }
+    }
+
     // Open formation file
     mnvrFile = SimlibFileClass::Open(MANEUVER_DATA_FILE, SIMLIB_READ);
     F4Assert(mnvrFile);
@@ -910,6 +1052,49 @@ void DigitalBrain::ReadManeuverData(void)
     mnvrFile->Close();
     delete mnvrFile;
     mnvrFile = NULL;
+
+    if (g_bExportJson && fileType == '#')
+    {
+        FFJson root = FFJson::Object();
+        root.Set("version", 1);
+        FFJson classes = FFJson::Array();
+        for (int i = 0; i < NumMnvrClasses; ++i)
+        {
+            FFJson cls = FFJson::Object();
+            unsigned int flagsVal = 0;
+            memcpy(&flagsVal, &maneuverClassData[i],
+                   sizeof(maneuverClassData[i]));
+            char hexBuf[16];
+            sprintf(hexBuf, "%x", flagsVal);
+            cls.Set("flags", hexBuf);
+
+            FFJson matchups = FFJson::Array();
+            for (int j = 0; j < NumMnvrClasses; ++j)
+            {
+                FFJson m = FFJson::Object();
+                FFJson ints = FFJson::Array();
+                for (int k = 0; k < maneuverData[i][j].numIntercepts; ++k)
+                    ints.Push(FFJson(static_cast<int>(
+                        maneuverData[i][j].intercept[k])));
+                FFJson mrgs = FFJson::Array();
+                for (int k = 0; k < maneuverData[i][j].numMerges; ++k)
+                    mrgs.Push(FFJson(
+                        static_cast<int>(maneuverData[i][j].merge[k])));
+                FFJson rcts = FFJson::Array();
+                for (int k = 0; k < maneuverData[i][j].numReacts; ++k)
+                    rcts.Push(FFJson(static_cast<int>(
+                        maneuverData[i][j].spikeReact[k])));
+                m.Set("intercepts", std::move(ints));
+                m.Set("merges", std::move(mrgs));
+                m.Set("reacts", std::move(rcts));
+                matchups.Push(std::move(m));
+            }
+            cls.Set("matchups", std::move(matchups));
+            classes.Push(std::move(cls));
+        }
+        root.Set("classes", std::move(classes));
+        FFJsonSaveSimFile(MANEUVER_DATA_JSON, root, 2);
+    }
 }
 
 void DigitalBrain::FreeManeuverData(void)

@@ -1223,6 +1223,22 @@ void ParseCommandLine(LPSTR cmdLine)
             if (stricmp(arg, "-hires") == 0)
                 HighResolutionHackFlag = TRUE;
 
+            if (stricmp(arg, "-exportjson") == 0)
+            {
+                extern bool g_bExportJson;
+                extern bool g_bForceExportJson;
+                g_bExportJson = true;
+                g_bForceExportJson = true;
+            }
+
+            if (stricmp(arg, "-noexportjson") == 0)
+            {
+                extern bool g_bExportJson;
+                extern bool g_bForceExportJson;
+                g_bExportJson = false;
+                g_bForceExportJson = false;
+            }
+
             if (not stricmp(arg, "-norudder"))
                 NoRudder = TRUE;
 

@@ -1,5 +1,7 @@
 #include <ciso646>
 #include "star.h"
+#include "ffjson.h"
+#include <string>
 #define EPSILON 1e-6f
 #define elonge 278.833540f /* Ecliptic longitude of the Sun at epoch 1980.0 */
 #define elongp 282.596403f /* Ecliptic longitude of the Sun at perigee */
@@ -323,6 +325,141 @@ float CStar::Julian(int year, int month, float day)
 int CStar::Setup(char *starfile, float maxmagnitude)
 {
     Cleanup();
+
+    // Try sibling .json catalog first; fall back to star.dat.
+    std::string jsonPath;
+    if (starfile)
+    {
+        jsonPath = starfile;
+        size_t dot = jsonPath.find_last_of('.');
+        size_t slash = jsonPath.find_last_of("/\\");
+        if (dot != std::string::npos &&
+            (slash == std::string::npos || dot > slash))
+            jsonPath.resize(dot);
+        jsonPath += ".json";
+    }
+
+    FFJson starJson;
+    if (!jsonPath.empty() && FFJsonLoadFile(jsonPath.c_str(), starJson) &&
+        starJson.IsObject())
+    {
+        const FFJson *jstars = starJson.FindIgnoreCase("stars");
+        if (jstars && jstars->IsArray() && !jstars->Empty())
+        {
+            const FFJson *jminMag = starJson.FindIgnoreCase("minMag");
+            const FFJson *jmaxMag = starJson.FindIgnoreCase("maxMag");
+            const FFJson *jminInt = starJson.FindIgnoreCase("minIntensity");
+            const FFJson *jmaxInt = starJson.FindIgnoreCase("maxIntensity");
+            float minmag = jminMag ? jminMag->AsFloat(0.0f) : 0.0f;
+            float maxmag = jmaxMag ? jmaxMag->AsFloat(maxmagnitude) : maxmagnitude;
+            if (maxmag > maxmagnitude)
+                maxmag = maxmagnitude;
+            float minint = jminInt ? jminInt->AsFloat(0.5f) : 0.5f;
+            float maxint = jmaxInt ? jmaxInt->AsFloat(1.0f) : 1.0f;
+
+            int total = static_cast<int>(jstars->Size());
+            StarData *data = NEW(StarData);
+            if (!data)
+                return 2;
+            StarRecord *star = NEWARRAY(StarRecord, total);
+            if (!star)
+            {
+                FREE(data);
+                return 2;
+            }
+            data->star = star;
+            data->totalstar = 0;
+
+            float deltamag = max(0.01F, maxmag - minmag);
+            float deltaint = (maxint - minint) / deltamag;
+            StarRecord *curstar = star;
+            for (int k = 0; k < total; ++k)
+            {
+                const FFJson *el = jstars->At(static_cast<size_t>(k));
+                float raHrs = 0.0f, decDeg = 0.0f, mag = 0.0f;
+                if (el && el->IsArray() && el->Size() >= 3)
+                {
+                    raHrs = el->At(0)->AsFloat();
+                    decDeg = el->At(1)->AsFloat();
+                    mag = el->At(2)->AsFloat();
+                }
+                else if (el && el->IsObject())
+                {
+                    const FFJson *jr = el->FindIgnoreCase("raHours");
+                    const FFJson *jd = el->FindIgnoreCase("decDeg");
+                    const FFJson *jm = el->FindIgnoreCase("mag");
+                    raHrs = jr ? jr->AsFloat() : 0.0f;
+                    decDeg = jd ? jd->AsFloat() : 0.0f;
+                    mag = jm ? jm->AsFloat() : 0.0f;
+                }
+                else
+                {
+                    continue;
+                }
+
+                if (mag < maxmagnitude)
+                {
+                    curstar->ra = hourtorad(raHrs);
+                    curstar->dec = degtorad(decDeg);
+                    float m = (mag - minmag) * deltaint;
+                    if (m > 1.0f)
+                        m = 1.0f;
+                    curstar->color = FloatToInt32((1.0f - m) * 255.0f);
+                    curstar++;
+                    data->totalstar++;
+                }
+            }
+
+            if (data->totalstar == 0)
+            {
+                FREE(data->star);
+                FREE(data);
+                return 2;
+            }
+
+            StarRecord *trimmed = NEWARRAY(StarRecord, data->totalstar);
+            if (!trimmed)
+            {
+                FREE(data->star);
+                FREE(data);
+                return 2;
+            }
+            memcpy(trimmed, data->star, sizeof(StarRecord) * data->totalstar);
+            FREE(data->star);
+            data->star = trimmed;
+
+            StarCoord *coord = NEWARRAY(StarCoord, data->totalstar);
+            if (!coord)
+            {
+                FREE(data->star);
+                FREE(data);
+                return 2;
+            }
+            data->coord = coord;
+            data->totalcoord = 0;
+
+            for (int i = 0; i < data->totalstar; i++)
+            {
+                int mx = i;
+                for (int j = i + 1; j < data->totalstar; j++)
+                {
+                    if (data->star[j].color > data->star[mx].color)
+                        mx = j;
+                }
+                if (i != mx)
+                {
+                    StarRecord tempstar = data->star[mx];
+                    data->star[mx] = data->star[i];
+                    data->star[i] = tempstar;
+                }
+            }
+
+            minStarIntensity = 0;
+            CurrentStarData = data;
+            return 0;
+        }
+    }
+
     FILE *in = fopen(starfile, "r");
 
     if (in == NULL)
@@ -406,6 +543,7 @@ int CStar::Setup(char *starfile, float maxmagnitude)
     StarRecord *curstar = star;
     int i, j;
     float mag;
+    FFJson exportStars = FFJson::Array();
 
     for (i = 0; i < totalcons; i++)
     {
@@ -416,14 +554,24 @@ int CStar::Setup(char *starfile, float maxmagnitude)
 
         for (j = 0; j < totalstar; j++)
         {
+            float rawRa = 0.0f, rawDec = 0.0f;
             fscanf(in, "%s", buffer); // Mag
             fscanf(in, "%f", &mag);
             fscanf(in, "%s", buffer); // RaDec
-            fscanf(in, "%f %f", &curstar->ra, &curstar->dec);
-            curstar->ra = hourtorad(curstar->ra);
-            curstar->dec = degtorad(curstar->dec);
+            fscanf(in, "%f %f", &rawRa, &rawDec);
+            curstar->ra = hourtorad(rawRa);
+            curstar->dec = degtorad(rawDec);
             fscanf(in, "%s", buffer); // ID
             fscanf(in, "%[^\n]", buffer);
+
+            if (g_bExportJson)
+            {
+                FFJson rec = FFJson::Array();
+                rec.Push(FFJson(rawRa));
+                rec.Push(FFJson(rawDec));
+                rec.Push(FFJson(mag));
+                exportStars.Push(std::move(rec));
+            }
 
             if (mag < maxmagnitude)
             {
@@ -441,6 +589,18 @@ int CStar::Setup(char *starfile, float maxmagnitude)
     }
 
     fclose(in);
+
+    if (g_bExportJson && !jsonPath.empty() && !exportStars.Empty())
+    {
+        FFJson root = FFJson::Object();
+        root.Set("version", 1);
+        root.Set("minMag", FFJson(minmag));
+        root.Set("maxMag", FFJson(maxmag));
+        root.Set("minIntensity", FFJson(minint));
+        root.Set("maxIntensity", FFJson(maxint));
+        root.Set("stars", std::move(exportStars));
+        FFJsonSaveFile(jsonPath.c_str(), root, 2);
+    }
 
     star = NEWARRAY(StarRecord, data->totalstar);
 

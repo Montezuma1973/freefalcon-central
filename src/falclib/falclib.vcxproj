@@ -339,6 +339,7 @@
     <ClCompile Include="Entity.cpp" />
     <ClCompile Include="F4Comms.cpp" />
     <ClCompile Include="F4find.cpp" />
+    <ClCompile Include="ffjson.cpp" />
     <ClCompile Include="F4VU.cpp">
       <PreprocessToFile Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">false</PreprocessToFile>
       <PreprocessToFile Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">false</PreprocessToFile>
@@ -464,6 +465,7 @@
     <ClInclude Include="Include\Falcmesg.h" />
     <ClInclude Include="include\falcsess.h" />
     <ClInclude Include="INCLUDE\FileMemMap.h" />
+    <ClInclude Include="Include\ffjson.h" />
     <ClInclude Include="INCLUDE\GetSimObjectData.h" />
     <ClInclude Include="Include\InvalidBufferException.h" />
     <ClInclude Include="INCLUDE\LookupTable.h" />

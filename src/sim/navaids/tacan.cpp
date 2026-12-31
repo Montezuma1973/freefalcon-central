@@ -67,6 +67,8 @@ TACAN.CPP
 int SearchForChannel(void* element1, void** element2);
 
 TacanList* gTacanList;
+#include "ffjson.h"
+
 const char* gpTacanFileName = "sim/sigdata/tacan/stations.dat";
 
 int CompareCampIDs(void**, void**);
@@ -110,6 +112,60 @@ TacanList::TacanList()
 
     mpTList = NULL;
     mCampListTally = 0;
+
+    // Try stations.json first; fall back to stations.dat.
+    bool loadedJson = false;
+    bool jsonExists = false;
+    {
+        FILE* jf = OpenCampFile("stations", "json", "rb");
+        FFJson root;
+        if (jf)
+        {
+            jsonExists = true;
+            loadedJson = FFJsonLoadFilePtr(jf, root);
+            fclose(jf);
+        }
+        if (loadedJson)
+        {
+            const FFJson* arr = root.IsArray() ?
+                                    &root :
+                                    root.FindIgnoreCase("stations");
+            if (arr && arr->IsArray())
+            {
+                for (size_t i = 0; i < arr->Size(); ++i)
+                {
+                    const FFJson* el = arr->At(i);
+                    if (!el || !el->IsObject())
+                        continue;
+                    const FFJson* jid = el->FindIgnoreCase("stationId");
+                    const FFJson* jch = el->FindIgnoreCase("channel");
+                    const FFJson* jbd = el->FindIgnoreCase("band");
+                    const FFJson* jcs = el->FindIgnoreCase("callsign");
+                    const FFJson* jrg = el->FindIgnoreCase("range");
+                    const FFJson* jtp = el->FindIgnoreCase("tactype");
+                    const FFJson* jil = el->FindIgnoreCase("ilsFreq");
+
+                    stationId = jid ? jid->AsInt(0) : 0;
+                    channel = jch ? jch->AsInt(1) : 1;
+                    std::string bs = jbd ? jbd->AsString("X") : "X";
+                    band = (!bs.empty() && (bs[0] == 'y' || bs[0] == 'Y')) ? Y :
+                                                                             X;
+                    callsign = jcs ? jcs->AsInt(0) : 0;
+                    range = jrg ? jrg->AsInt(150) : 150;
+                    tactype = jtp ? jtp->AsInt(1) : 1;
+                    ilsfreq = jil ? jil->AsFloat(111.1f) : 111.1f;
+
+                    if (StoreStation(&p_stations, (short)stationId, channel,
+                                     band, callsign, range, tactype, ilsfreq))
+                        mCampListTally++;
+                }
+                ResolveStationList(&p_stations, &mpCampList, mCampListTally);
+                InitDynamicChans();
+                return;
+            }
+        }
+    }
+
     p_File = OpenCampFile("stations", "dat", "r");
     // p_File = CP_OPEN(gpTacanFileName, "r");
     F4Assert(p_File);
@@ -117,6 +173,8 @@ TacanList::TacanList()
     // Error: Couldn't open file
     if (p_File == NULL)
         done = TRUE;
+
+    FFJson exportArr = FFJson::Array();
 
     while (done == FALSE)
     {
@@ -176,12 +234,39 @@ TacanList::TacanList()
                          ilsfreq)) // Insert into ordered linked list
         {
             mCampListTally++; // If there are no duplicates, increment Tally
+            if (g_bExportJson)
+            {
+                FFJson st = FFJson::Object();
+                st.Set("stationId", stationId);
+                st.Set("channel", channel);
+                st.Set("band", band == Y ? "Y" : "X");
+                st.Set("callsign", callsign);
+                st.Set("range", range);
+                st.Set("tactype", tactype);
+                st.Set("ilsFreq", FFJson(ilsfreq));
+                exportArr.Push(std::move(st));
+            }
         }
     }
 
     ResolveStationList(&p_stations, &mpCampList,
                        mCampListTally); // Copy linked list into array
-    fclose(p_File);
+    if (p_File)
+        fclose(p_File);
+
+    if (g_bExportJson && (!jsonExists || g_bForceExportJson) &&
+        !exportArr.Empty())
+    {
+        FILE* outFp = OpenCampFile("stations", "json", "wb");
+        if (outFp)
+        {
+            FFJson root = FFJson::Object();
+            root.Set("version", 1);
+            root.Set("stations", std::move(exportArr));
+            FFJsonSaveFilePtr(outFp, root, 2);
+            fclose(outFp);
+        }
+    }
 
     InitDynamicChans();
 }

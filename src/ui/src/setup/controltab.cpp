@@ -12,6 +12,7 @@
 #include "sim/include/controlsxml.h" // #53: BMS function labels from controls.xml
 #include "logbook.h" // #53: UI_logbk.Callsign() for "SETTINGS FOR:"
 #include "f4find.h"
+#include "ffjson.h"
 #include "sim/include/sinput.h"
 
 //temporary until logbook is working
@@ -419,10 +420,10 @@ extern char
 extern int
     g_keyDevFilter; // #22 device filter (defined below, before KeystrokeCB)
 
-// Forward declarations for Flight Control axis auto-detect (defined below).
+// Forward declarations for Flight/Avionics Control axis auto-detect (defined below).
 static void CancelAxisAutodetect(C_Window *win, const char *statusMsg = NULL);
 static void SyncAxisAutodetectCancelVisibility(C_Window *win);
-static void InitFlightControlAutodetectUI(C_Window *win);
+static void InitAxisAutodetectUI(C_Window *win);
 static void AxisAutodetectPoll(void);
 static bool g_axDetActive = false;
 
@@ -459,12 +460,13 @@ void SetupControlTabsCB(long, short hittype, C_Base *control)
 
     control->Parent_->UnHideCluster(control->GetUserNumber(0));
 
-    // #53 AXIS SETUP (cluster 10002): recompute client-1 scroll on activation. SetClientArea
-    // resets the scroll to the top; ScanClientArea recomputes the virtual height from the rows
-    // and shows/hides the vertical scrollbar (cwindow.cpp). Without this the slider stays
-    // invisible and -- since C_ScrollBar::Wheel bails when invisible -- the wheel does not scroll
-    // anywhere over the page.
-    if (control->GetUserNumber(0) == 10002)
+    // #53 AXIS SETUP (cluster 10002) & AVIONICS CONTROLS (cluster 10003): recompute client-1
+    // scroll on activation. SetClientArea resets the scroll to the top; ScanClientArea recomputes
+    // the virtual height from the rows and shows/hides the vertical scrollbar (cwindow.cpp).
+    // Without this the slider stays invisible and -- since C_ScrollBar::Wheel bails when invisible
+    // -- the wheel does not scroll anywhere over the page.
+    if (control->GetUserNumber(0) == 10002 ||
+        control->GetUserNumber(0) == 10003)
     {
         C_Window *w = (C_Window *)control->Parent_;
         SyncAxisAutodetectCancelVisibility(w);
@@ -1420,13 +1422,15 @@ static C_Button *CloneAxisReverseButton(C_Window *win, long newID, long tmplID,
 }
 
 /************************************************************************/
-// Flight Control Axis Auto-Detect (cluster 10002):
+// Flight Control (cluster 10002) & Avionics Control (cluster 10003)
+// Axis Auto-Detect:
 // Lets the user pick a controller (or "All Controllers"), click Detect
-// next to any Flight Control axis, move the physical axis, and have it
-// automatically assigned, saved, and reflected in the live value bar.
+// next to any axis, move the physical axis, and have it automatically
+// assigned, saved, and reflected in the live value bar.
 /************************************************************************/
 static bool g_axDetPollInit = false;
 static int g_axDetTargetRow = -1;
+static long g_axDetCluster = 0; // 10002 (Flight) or 10003 (Avionics), 0 = idle
 static int g_axDetDevice = -1; // -1 = All Controllers, else SIM_JOYSTICK1+k
 static long g_axDetBaseline[SIM_NUMDEVICES * 8] = {};
 static long g_axDetSpan[SIM_NUMDEVICES * 8] = {};
@@ -1437,6 +1441,16 @@ static int g_axDetHoldCount = 0;
 static const float kAxDetMoveFrac = 0.22f; // 22% of full physical travel
 static const int kAxDetHoldPolls = 3; // consecutive ticks as top mover
 static const long kAxDetBidDropdown = 50300; // BID_DROPDOWN
+
+static long GetAxisRowCluster(C_Window *win, int rowIdx)
+{
+    if (!win || rowIdx < 0 || rowIdx >= AXIS_MAX ||
+        UIInputStuff[rowIdx].AxisLB == 0)
+        return 0;
+
+    C_Base *row = win->FindControl(UIInputStuff[rowIdx].AxisLB);
+    return row ? row->GetCluster() : 0;
+}
 
 static const char *GetAxisDisplayName(GameAxis_t axis)
 {
@@ -1456,6 +1470,32 @@ static const char *GetAxisDisplayName(GameAxis_t axis)
         return "Left Toebrake";
     case AXIS_BRAKE_RIGHT:
         return "Right Toebrake";
+    case AXIS_ANT_ELEV:
+        return "Radar Antenna Elevation";
+    case AXIS_CURSOR_X:
+        return "Cursor X";
+    case AXIS_CURSOR_Y:
+        return "Cursor Y";
+    case AXIS_RANGE_KNOB:
+        return "Range Knob";
+    case AXIS_FOV:
+        return "Field Of View";
+    case AXIS_ZOOM:
+        return "View Zoom";
+    case AXIS_HUD_BRIGHTNESS:
+        return "HUD Brightness";
+    case AXIS_RET_DEPR:
+        return "Reticle Depression";
+    case AXIS_COMM_VOLUME_1:
+        return "Comm Channel 1 Volume";
+    case AXIS_COMM_VOLUME_2:
+        return "Comm Channel 2 Volume";
+    case AXIS_MSL_VOLUME:
+        return "MSL Volume";
+    case AXIS_THREAT_VOLUME:
+        return "Threat Volume";
+    case AXIS_INTERCOM_VOLUME:
+        return "Intercom Volume";
     default:
         return "Axis";
     }
@@ -1480,17 +1520,33 @@ static void GetSelectedControllerLabel(int devId, char *buf, size_t bufSz)
     }
 }
 
-static void SetAutodetectStatus(C_Window *win, const char *msg, COLORREF color)
+static void SetAutodetectStatus(C_Window *win, const char *msg, COLORREF color,
+                                long cluster = 0)
 {
     if (!win || !msg)
         return;
 
-    C_Text *st = (C_Text *)win->FindControl(SETUP_ADVANCED_AUTODETECT_STATUS);
-    if (st)
+    if (cluster == 0 || cluster == 10002)
     {
-        st->SetFGColor(color);
-        st->SetText(const_cast<char *>(msg));
-        st->Refresh();
+        C_Text *st =
+            (C_Text *)win->FindControl(SETUP_ADVANCED_AUTODETECT_STATUS);
+        if (st)
+        {
+            st->SetFGColor(color);
+            st->SetText(const_cast<char *>(msg));
+            st->Refresh();
+        }
+    }
+    if (cluster == 0 || cluster == 10003)
+    {
+        C_Text *st =
+            (C_Text *)win->FindControl(SETUP_ADVANCED_AV_AUTODETECT_STATUS);
+        if (st)
+        {
+            st->SetFGColor(color);
+            st->SetText(const_cast<char *>(msg));
+            st->Refresh();
+        }
     }
     win->RefreshClient(1);
 }
@@ -1535,31 +1591,52 @@ static void SyncAxisAutodetectCancelVisibility(C_Window *win)
     if (!win)
         return;
 
-    static const long kCancelIds[3] = {
+    static const long kFlightCancelIds[3] = {
         SETUP_ADVANCED_AUTODETECT_CANCEL_BG,
         SETUP_ADVANCED_AUTODETECT_CANCEL_BOX,
         SETUP_ADVANCED_AUTODETECT_CANCEL_BTN,
     };
+    static const long kAvionicsCancelIds[3] = {
+        SETUP_ADVANCED_AV_AUTODETECT_CANCEL_BG,
+        SETUP_ADVANCED_AV_AUTODETECT_CANCEL_BOX,
+        SETUP_ADVANCED_AV_AUTODETECT_CANCEL_BTN,
+    };
+
+    bool showFlight = g_axDetActive && g_axDetCluster == 10002;
+    bool showAvionics = g_axDetActive && g_axDetCluster == 10003;
 
     for (int i = 0; i < 3; ++i)
     {
-        C_Base *ctrl = win->FindControl(kCancelIds[i]);
-        if (!ctrl)
-            continue;
-        if (g_axDetActive)
-            ctrl->SetFlagBitOff(C_BIT_INVISIBLE);
-        else
-            ctrl->SetFlagBitOn(C_BIT_INVISIBLE);
-        ctrl->Refresh();
+        C_Base *ctrl = win->FindControl(kFlightCancelIds[i]);
+        if (ctrl)
+        {
+            if (showFlight)
+                ctrl->SetFlagBitOff(C_BIT_INVISIBLE);
+            else
+                ctrl->SetFlagBitOn(C_BIT_INVISIBLE);
+            ctrl->Refresh();
+        }
+
+        C_Base *avCtrl = win->FindControl(kAvionicsCancelIds[i]);
+        if (avCtrl)
+        {
+            if (showAvionics)
+                avCtrl->SetFlagBitOff(C_BIT_INVISIBLE);
+            else
+                avCtrl->SetFlagBitOn(C_BIT_INVISIBLE);
+            avCtrl->Refresh();
+        }
     }
 }
 
 static void CancelAxisAutodetect(C_Window *win, const char *statusMsg)
 {
     int prevRow = g_axDetTargetRow;
+    long prevCluster = g_axDetCluster;
     g_axDetActive = false;
     g_axDetPollInit = false;
     g_axDetTargetRow = -1;
+    g_axDetCluster = 0;
     g_axDetHoldCand = -1;
     g_axDetHoldCount = 0;
 
@@ -1573,19 +1650,19 @@ static void CancelAxisAutodetect(C_Window *win, const char *statusMsg)
 
     if (statusMsg)
     {
-        SetAutodetectStatus(win, statusMsg, RGB(200, 240, 250));
+        SetAutodetectStatus(win, statusMsg, RGB(200, 240, 250), prevCluster);
     }
     else if (gTotalJoy <= 0)
     {
         SetAutodetectStatus(win, "No game controllers connected.",
-                            RGB(255, 190, 90));
+                            RGB(255, 190, 90), prevCluster);
     }
     else
     {
         SetAutodetectStatus(
             win,
             "Select a controller above and click Detect next to an axis to assign.",
-            RGB(200, 240, 250));
+            RGB(200, 240, 250), prevCluster);
     }
 }
 
@@ -1594,10 +1671,14 @@ static void StartAxisAutodetect(C_Window *win, int rowIdx)
     if (!win || rowIdx < 0 || rowIdx >= AXIS_MAX)
         return;
 
+    long rowCluster = GetAxisRowCluster(win, rowIdx);
+    if (rowCluster != 10002 && rowCluster != 10003)
+        rowCluster = 10002;
+
     if (gTotalJoy <= 0)
     {
         SetAutodetectStatus(win, "No game controllers connected.",
-                            RGB(255, 190, 90));
+                            RGB(255, 190, 90), rowCluster);
         return;
     }
 
@@ -1606,6 +1687,7 @@ static void StartAxisAutodetect(C_Window *win, int rowIdx)
 
     g_axDetActive = true;
     g_axDetTargetRow = rowIdx;
+    g_axDetCluster = rowCluster;
     g_axDetPollInit = true;
     g_axDetHoldCand = -1;
     g_axDetHoldCount = 0;
@@ -1621,7 +1703,7 @@ static void StartAxisAutodetect(C_Window *win, int rowIdx)
               "Listening for %s on %s -- move axis now (ESC to cancel)",
               GetAxisDisplayName(UIInputStuff[rowIdx].InGameAxis), ctrlName);
     msg[sizeof(msg) - 1] = '\0';
-    SetAutodetectStatus(win, msg, RGB(0, 255, 0));
+    SetAutodetectStatus(win, msg, RGB(0, 255, 0), rowCluster);
 }
 
 static void AxisAutodetectControllerCB(long, short hittype, C_Base *me)
@@ -1630,12 +1712,26 @@ static void AxisAutodetectControllerCB(long, short hittype, C_Base *me)
         return;
 
     C_ListBox *lb = (C_ListBox *)me;
+    long selId = lb->GetTextID();
     long devId = GetListBoxItemData(lb, 0);
     if (devId < -1)
         devId = -1;
     g_axDetDevice = (int)devId;
 
     C_Window *win = gMainHandler->FindWindow(SETUP_CONTROL_ADVANCED_WIN);
+    if (win)
+    {
+        long otherId = (lb->GetID() == SETUP_ADVANCED_AUTODETECT_CTRL_LIST) ?
+                           SETUP_ADVANCED_AV_AUTODETECT_CTRL_LIST :
+                           SETUP_ADVANCED_AUTODETECT_CTRL_LIST;
+        C_ListBox *other = (C_ListBox *)win->FindControl(otherId);
+        if (other && selId > 0)
+        {
+            other->SetValue(selId);
+            other->Refresh();
+        }
+    }
+
     if (g_axDetActive && g_axDetTargetRow >= 0 && win)
     {
         // Re-baseline immediately for the newly chosen controller.
@@ -1651,7 +1747,7 @@ static void AxisAutodetectControllerCB(long, short hittype, C_Base *me)
                   GetAxisDisplayName(UIInputStuff[g_axDetTargetRow].InGameAxis),
                   ctrlName);
         msg[sizeof(msg) - 1] = '\0';
-        SetAutodetectStatus(win, msg, RGB(0, 255, 0));
+        SetAutodetectStatus(win, msg, RGB(0, 255, 0), g_axDetCluster);
     }
 }
 
@@ -1719,57 +1815,58 @@ static void PopulateAutodetectControllerList(C_ListBox *ctrlList)
     ctrlList->Refresh();
 }
 
-static void InitFlightControlAutodetectUI(C_Window *win)
+static void InitAxisAutodetectTabControls(C_Window *win, long cluster,
+                                          long ctrlLblId, long ctrlBgId,
+                                          long ctrlListId, long statusId,
+                                          long cancelBgId, long cancelBoxId,
+                                          long cancelBtnId, long statusBarY)
 {
     if (!win)
         return;
 
-    // 1. Controller selector bar in the Flight Control header (cluster 10002,
-    // aligned with "SETTINGS FOR:" at y=132 just like "SEARCH BY ACTION:").
-    if (!win->FindControl(SETUP_ADVANCED_AUTODETECT_CTRL_LBL))
+    // Controller selector bar in the tab header (aligned with "SETTINGS FOR:" at y=132).
+    if (!win->FindControl(ctrlLblId))
     {
         C_Text *lbl = new C_Text;
         if (lbl)
         {
-            lbl->Setup(SETUP_ADVANCED_AUTODETECT_CTRL_LBL, C_TYPE_LEFT);
+            lbl->Setup(ctrlLblId, C_TYPE_LEFT);
             lbl->SetXY(430, 132);
             lbl->SetFont(BANK_GOTHIC_16);
             lbl->SetFGColor(RGB(230, 230, 230));
             lbl->SetFlagBitOn(C_BIT_ABSOLUTE bitor C_BIT_LEFT);
-            lbl->SetCluster(10002);
+            lbl->SetCluster(cluster);
             lbl->SetClient(0);
             lbl->SetText("CONTROLLER:");
             win->AddControl(lbl);
         }
     }
 
-    if (!win->FindControl(SETUP_ADVANCED_AUTODETECT_CTRL_BG))
+    if (!win->FindControl(ctrlBgId))
     {
         C_Line *bg = new C_Line;
         if (bg)
         {
-            bg->Setup(SETUP_ADVANCED_AUTODETECT_CTRL_BG, 0);
+            bg->Setup(ctrlBgId, 0);
             bg->SetXYWH(570, 133, 266, 16);
             bg->SetColor(RGB(65, 128, 173));
             bg->SetFlagBitOn(C_BIT_ABSOLUTE);
-            bg->SetCluster(10002);
+            bg->SetCluster(cluster);
             bg->SetClient(0);
             win->AddControl(bg);
         }
     }
 
-    C_ListBox *ctrlList =
-        (C_ListBox *)win->FindControl(SETUP_ADVANCED_AUTODETECT_CTRL_LIST);
+    C_ListBox *ctrlList = (C_ListBox *)win->FindControl(ctrlListId);
     if (!ctrlList)
     {
         ctrlList = new C_ListBox;
         if (ctrlList)
         {
-            ctrlList->Setup(SETUP_ADVANCED_AUTODETECT_CTRL_LIST, 0,
-                            gMainHandler);
+            ctrlList->Setup(ctrlListId, 0, gMainHandler);
             ctrlList->SetXYWH(570, 133, 265, 15);
             ctrlList->SetFlagBitOn(C_BIT_ABSOLUTE);
-            ctrlList->SetCluster(10002);
+            ctrlList->SetCluster(cluster);
             ctrlList->SetClient(0);
             ctrlList->SetFont(OCR_EXT_12);
             ctrlList->SetNormColor(RGB(230, 230, 230));
@@ -1785,18 +1882,106 @@ static void InitFlightControlAutodetectUI(C_Window *win)
     }
     PopulateAutodetectControllerList(ctrlList);
 
-    // 2. Per-axis "Detect" buttons for every row on the Flight Control tab (cluster 10002).
+    // Status line + Cancel button below the last axis row in client 1.
+    if (!win->FindControl(statusId))
+    {
+        C_Text *st = new C_Text;
+        if (st)
+        {
+            st->Setup(statusId, C_TYPE_LEFT);
+            st->SetXY(168, statusBarY + 3);
+            st->SetFont(OCR_EXT_12);
+            st->SetFGColor(RGB(200, 240, 250));
+            st->SetFlagBitOn(C_BIT_LEFT);
+            st->SetClient(1);
+            st->SetCluster(cluster);
+            win->AddControl(st);
+        }
+    }
+
+    if (!win->FindControl(cancelBgId))
+    {
+        C_Line *cbg = new C_Line;
+        if (cbg)
+        {
+            cbg->Setup(cancelBgId, 0);
+            cbg->SetXYWH(770, statusBarY, 64, 18);
+            cbg->SetColor(RGB(140, 45, 45));
+            cbg->SetClient(1);
+            cbg->SetCluster(cluster);
+            win->AddControl(cbg);
+        }
+    }
+
+    if (!win->FindControl(cancelBoxId))
+    {
+        C_Box *cbox = new C_Box;
+        if (cbox)
+        {
+            cbox->Setup(cancelBoxId, 0);
+            cbox->SetXYWH(770, statusBarY, 64, 18);
+            cbox->SetColor(RGB(255, 150, 150));
+            cbox->SetClient(1);
+            cbox->SetCluster(cluster);
+            win->AddControl(cbox);
+        }
+    }
+
+    if (!win->FindControl(cancelBtnId))
+    {
+        C_Button *cbtn = new C_Button;
+        if (cbtn)
+        {
+            cbtn->Setup(cancelBtnId, C_TYPE_NORMAL, 778, statusBarY + 3);
+            cbtn->SetClient(1);
+            cbtn->SetCluster(cluster);
+            cbtn->SetFont(OCR_EXT_12);
+            cbtn->SetFlagBitOn(C_BIT_LEFT bitor C_BIT_ENABLED);
+            cbtn->SetFixedHotSpot(1);
+            cbtn->SetHotSpot(-8, -3, 56, 15);
+            cbtn->SetText(0, "Cancel");
+            cbtn->SetText(1, "Cancel");
+            cbtn->SetText(C_STATE_MOUSE, "Cancel");
+            cbtn->SetColor(0, RGB(255, 230, 230));
+            cbtn->SetColor(1, RGB(255, 255, 255));
+            cbtn->SetColor(C_STATE_MOUSE, RGB(255, 255, 255));
+            cbtn->SetCursorID(CRSR_F16_ON);
+            cbtn->SetCallback(AxisAutodetectCancelCB);
+            win->AddControl(cbtn);
+        }
+    }
+}
+
+static void InitAxisAutodetectUI(C_Window *win)
+{
+    if (!win)
+        return;
+
+    long maxFlightRowY = 0;
+    long maxAvionicsRowY = 0;
+
+    // 1. Per-axis "Detect" buttons for every row on Flight Controls (10002)
+    // and Avionics Controls (10003).
     for (int i = 0; i < AXIS_MAX; ++i)
     {
         if (UIInputStuff[i].AxisLB == 0)
             continue;
 
         C_Base *row = win->FindControl(UIInputStuff[i].AxisLB);
-        if (!row || row->GetCluster() != 10002)
+        if (!row)
+            continue;
+
+        long rowCluster = row->GetCluster();
+        if (rowCluster != 10002 && rowCluster != 10003)
             continue;
 
         long rowY = row->GetY();
         long rowClient = row->GetClient();
+        if (rowCluster == 10002 && rowY > maxFlightRowY)
+            maxFlightRowY = rowY;
+        if (rowCluster == 10003 && rowY > maxAvionicsRowY)
+            maxAvionicsRowY = rowY;
+
         const long btnX = 168;
         const long btnW = 50;
         const long btnH = 16;
@@ -1810,7 +1995,7 @@ static void InitFlightControlAutodetectUI(C_Window *win)
                 bg->SetXYWH(btnX, rowY, btnW, btnH);
                 bg->SetColor(RGB(65, 128, 173));
                 bg->SetClient(rowClient);
-                bg->SetCluster(10002);
+                bg->SetCluster(rowCluster);
                 win->AddControl(bg);
             }
         }
@@ -1824,7 +2009,7 @@ static void InitFlightControlAutodetectUI(C_Window *win)
                 box->SetXYWH(btnX, rowY, btnW, btnH);
                 box->SetColor(RGB(200, 240, 250));
                 box->SetClient(rowClient);
-                box->SetCluster(10002);
+                box->SetCluster(rowCluster);
                 win->AddControl(box);
             }
         }
@@ -1837,7 +2022,7 @@ static void InitFlightControlAutodetectUI(C_Window *win)
                 btn->Setup(SETUP_ADVANCED_AUTODETECT_BTN_BASE + i,
                            C_TYPE_NORMAL, btnX + 4, rowY + 2);
                 btn->SetClient(rowClient);
-                btn->SetCluster(10002);
+                btn->SetCluster(rowCluster);
                 btn->SetFont(OCR_EXT_12);
                 btn->SetFlagBitOn(C_BIT_LEFT bitor C_BIT_ENABLED);
                 btn->SetFixedHotSpot(1);
@@ -1856,75 +2041,24 @@ static void InitFlightControlAutodetectUI(C_Window *win)
         }
     }
 
-    // 3. Status line + Cancel button below Right Toebrake (client 1, y=492).
-    if (!win->FindControl(SETUP_ADVANCED_AUTODETECT_STATUS))
-    {
-        C_Text *st = new C_Text;
-        if (st)
-        {
-            st->Setup(SETUP_ADVANCED_AUTODETECT_STATUS, C_TYPE_LEFT);
-            st->SetXY(168, 495);
-            st->SetFont(OCR_EXT_12);
-            st->SetFGColor(RGB(200, 240, 250));
-            st->SetFlagBitOn(C_BIT_LEFT);
-            st->SetClient(1);
-            st->SetCluster(10002);
-            win->AddControl(st);
-        }
-    }
+    // 2. Header controller selector, status line, and Cancel button for both tabs.
+    InitAxisAutodetectTabControls(
+        win, 10002, SETUP_ADVANCED_AUTODETECT_CTRL_LBL,
+        SETUP_ADVANCED_AUTODETECT_CTRL_BG, SETUP_ADVANCED_AUTODETECT_CTRL_LIST,
+        SETUP_ADVANCED_AUTODETECT_STATUS, SETUP_ADVANCED_AUTODETECT_CANCEL_BG,
+        SETUP_ADVANCED_AUTODETECT_CANCEL_BOX,
+        SETUP_ADVANCED_AUTODETECT_CANCEL_BTN,
+        maxFlightRowY > 0 ? maxFlightRowY + 41 : 492);
 
-    if (!win->FindControl(SETUP_ADVANCED_AUTODETECT_CANCEL_BG))
-    {
-        C_Line *cbg = new C_Line;
-        if (cbg)
-        {
-            cbg->Setup(SETUP_ADVANCED_AUTODETECT_CANCEL_BG, 0);
-            cbg->SetXYWH(770, 492, 64, 18);
-            cbg->SetColor(RGB(140, 45, 45));
-            cbg->SetClient(1);
-            cbg->SetCluster(10002);
-            win->AddControl(cbg);
-        }
-    }
-
-    if (!win->FindControl(SETUP_ADVANCED_AUTODETECT_CANCEL_BOX))
-    {
-        C_Box *cbox = new C_Box;
-        if (cbox)
-        {
-            cbox->Setup(SETUP_ADVANCED_AUTODETECT_CANCEL_BOX, 0);
-            cbox->SetXYWH(770, 492, 64, 18);
-            cbox->SetColor(RGB(255, 150, 150));
-            cbox->SetClient(1);
-            cbox->SetCluster(10002);
-            win->AddControl(cbox);
-        }
-    }
-
-    if (!win->FindControl(SETUP_ADVANCED_AUTODETECT_CANCEL_BTN))
-    {
-        C_Button *cbtn = new C_Button;
-        if (cbtn)
-        {
-            cbtn->Setup(SETUP_ADVANCED_AUTODETECT_CANCEL_BTN, C_TYPE_NORMAL,
-                        778, 495);
-            cbtn->SetClient(1);
-            cbtn->SetCluster(10002);
-            cbtn->SetFont(OCR_EXT_12);
-            cbtn->SetFlagBitOn(C_BIT_LEFT bitor C_BIT_ENABLED);
-            cbtn->SetFixedHotSpot(1);
-            cbtn->SetHotSpot(-8, -3, 56, 15);
-            cbtn->SetText(0, "Cancel");
-            cbtn->SetText(1, "Cancel");
-            cbtn->SetText(C_STATE_MOUSE, "Cancel");
-            cbtn->SetColor(0, RGB(255, 230, 230));
-            cbtn->SetColor(1, RGB(255, 255, 255));
-            cbtn->SetColor(C_STATE_MOUSE, RGB(255, 255, 255));
-            cbtn->SetCursorID(CRSR_F16_ON);
-            cbtn->SetCallback(AxisAutodetectCancelCB);
-            win->AddControl(cbtn);
-        }
-    }
+    InitAxisAutodetectTabControls(
+        win, 10003, SETUP_ADVANCED_AV_AUTODETECT_CTRL_LBL,
+        SETUP_ADVANCED_AV_AUTODETECT_CTRL_BG,
+        SETUP_ADVANCED_AV_AUTODETECT_CTRL_LIST,
+        SETUP_ADVANCED_AV_AUTODETECT_STATUS,
+        SETUP_ADVANCED_AV_AUTODETECT_CANCEL_BG,
+        SETUP_ADVANCED_AV_AUTODETECT_CANCEL_BOX,
+        SETUP_ADVANCED_AV_AUTODETECT_CANCEL_BTN,
+        maxAvionicsRowY > 0 ? maxAvionicsRowY + 41 : 542);
 
     CancelAxisAutodetect(win);
 }
@@ -1939,6 +2073,7 @@ static void AxisAutodetectPoll(void)
     {
         g_axDetActive = false;
         g_axDetTargetRow = -1;
+        g_axDetCluster = 0;
         return;
     }
 
@@ -2036,6 +2171,7 @@ static void AxisAutodetectPoll(void)
 
     // Commit detected axis to UIInputStuff[g_axDetTargetRow].
     int targetRow = g_axDetTargetRow;
+    long targetCluster = g_axDetCluster;
     int newDev = DIAxisNames[bestIdx].DXDeviceID;
     int newAx = DIAxisNames[bestIdx].DXAxisID;
     const char *axisLabel = DIAxisNames[bestIdx].DXAxisName;
@@ -2043,7 +2179,8 @@ static void AxisAutodetectPoll(void)
     // If another in-game axis was previously bound to this physical axis, unmap it first.
     for (int other = 0; other < AXIS_MAX; ++other)
     {
-        if (other == targetRow || UIInputStuff[other].AxisLB == 0)
+        if (other == targetRow || UIInputStuff[other].AxisLB == 0 ||
+            !UIInputStuff[other].theDeviceAxis)
             continue;
 
         if (UIInputStuff[other].theDeviceAxis->Device == newDev &&
@@ -2096,11 +2233,12 @@ static void AxisAutodetectPoll(void)
     g_axDetActive = false;
     g_axDetPollInit = false;
     g_axDetTargetRow = -1;
+    g_axDetCluster = 0;
     g_axDetHoldCand = -1;
     g_axDetHoldCount = 0;
     UpdateAutodetectRowVisual(win, targetRow, false);
     SyncAxisAutodetectCancelVisibility(win);
-    SetAutodetectStatus(win, msg, RGB(0, 255, 0));
+    SetAutodetectStatus(win, msg, RGB(0, 255, 0), targetCluster);
 }
 
 void AdvancedControlCB(long, short hittype, C_Base *)
@@ -2257,7 +2395,7 @@ void AdvancedControlCB(long, short hittype, C_Base *)
                            SETUP_ADVANCED_REVERSE_BRAKE_LEFT,
                            SETUP_ADVANCED_THROTTLE2_AXIS);
 
-    InitFlightControlAutodetectUI(win);
+    InitAxisAutodetectUI(win);
     InitControlsSetupAutodetectUI(win);
 
     C_Button *button;
@@ -2677,7 +2815,7 @@ void RefreshJoystickCB(long, short, C_Base *)
 
     GetJoystickInput();
 
-    AxisAutodetectPoll(); // Flight Control axis auto-detect (when listening)
+    AxisAutodetectPoll(); // Flight & Avionics Control axis auto-detect (when listening)
     CtlBtnAutodetectPoll(); // Controls Setup button auto-detect (when listening)
     ButtonAssignAutodetectPoll(); // #18: button autodetect for the assign window (if open)
     ControlTab_KeepButtonAssignFront(); // Artscout - 2026: keep the modal assign dialog on top
@@ -3393,8 +3531,52 @@ SIM_INT CalibrateFile(void)
 {
     int i, numAxis;
     FILE *filePtr;
-
     char fileName[_MAX_PATH];
+
+    // Try joystick.json first; fall back to legacy binary joystick.dat.
+    sprintf(fileName, "%s/config/joystick.json", FalconDataDirectory);
+    {
+        FFJson root;
+        if (FFJsonLoadFile(fileName, root) && root.IsObject())
+        {
+            const FFJson *arr = root.FindIgnoreCase("axes");
+            if (arr && arr->IsArray())
+            {
+                numAxis = static_cast<int>(arr->Size());
+                if (numAxis > SIMLIB_MAX_ANALOG)
+                    numAxis = SIMLIB_MAX_ANALOG;
+                for (i = 0; i < numAxis; ++i)
+                {
+                    const FFJson *a = arr->At(static_cast<size_t>(i));
+                    if (!a || !a->IsObject())
+                        continue;
+                    auto gI = [&](const char *k, long cur) -> long
+                    {
+                        const FFJson *v = a->FindIgnoreCase(k);
+                        return v ? static_cast<long>(v->AsInt64(cur)) : cur;
+                    };
+                    auto gB = [&](const char *k, bool cur) -> bool
+                    {
+                        const FFJson *v = a->FindIgnoreCase(k);
+                        return v ? v->AsBool(cur) : cur;
+                    };
+                    const FFJson *je = a->FindIgnoreCase("engrValue");
+                    IO.analog[i].center = gI("center", IO.analog[i].center);
+                    IO.analog[i].cutoff = gI("cutoff", IO.analog[i].cutoff);
+                    IO.analog[i].ioVal = gI("ioVal", IO.analog[i].ioVal);
+                    IO.analog[i].isUsed = gB("isUsed", IO.analog[i].isUsed);
+                    if (je && je->IsNumber())
+                        IO.analog[i].engrValue = je->AsFloat();
+                    IO.analog[i].isReversed =
+                        gB("isReversed", IO.analog[i].isReversed);
+                    IO.analog[i].smoothingFactor =
+                        gI("smoothingFactor", IO.analog[i].smoothingFactor);
+                }
+                return TRUE;
+            }
+        }
+    }
+
     sprintf(fileName, "%s/config/joystick.dat", FalconDataDirectory);
 
     filePtr = fopen(fileName, "rb");
@@ -3402,6 +3584,8 @@ SIM_INT CalibrateFile(void)
     if (filePtr not_eq NULL)
     {
         fread(&numAxis, sizeof(int), 1, filePtr);
+        if (numAxis > SIMLIB_MAX_ANALOG)
+            numAxis = SIMLIB_MAX_ANALOG;
 
         for (i = 0; i < numAxis; i++)
         {
@@ -3409,6 +3593,29 @@ SIM_INT CalibrateFile(void)
         }
 
         fclose(filePtr);
+
+        if (g_bExportJson && numAxis > 0)
+        {
+            FFJson root = FFJson::Object();
+            root.Set("version", 1);
+            FFJson arr = FFJson::Array();
+            for (i = 0; i < numAxis; ++i)
+            {
+                FFJson a = FFJson::Object();
+                a.Set("center", static_cast<int64_t>(IO.analog[i].center));
+                a.Set("cutoff", static_cast<int64_t>(IO.analog[i].cutoff));
+                a.Set("ioVal", static_cast<int64_t>(IO.analog[i].ioVal));
+                a.Set("isUsed", IO.analog[i].isUsed);
+                a.Set("engrValue", FFJson(IO.analog[i].engrValue));
+                a.Set("isReversed", IO.analog[i].isReversed);
+                a.Set("smoothingFactor",
+                      static_cast<int64_t>(IO.analog[i].smoothingFactor));
+                arr.Push(std::move(a));
+            }
+            root.Set("axes", std::move(arr));
+            sprintf(fileName, "%s/config/joystick.json", FalconDataDirectory);
+            FFJsonSaveFile(fileName, root, 2);
+        }
 
         return (TRUE);
     }
@@ -3825,7 +4032,7 @@ BOOL KeystrokeCB(unsigned char DKScanCode, unsigned char,
 {
     if (DKScanCode == DIK_ESCAPE)
     {
-        // Cancel Flight Control axis auto-detect without closing the settings window.
+        // Cancel Flight/Avionics Control axis auto-detect without closing the settings window.
         if (g_axDetActive)
         {
             CancelAxisAutodetect(

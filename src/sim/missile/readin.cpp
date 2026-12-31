@@ -4,6 +4,9 @@
 #include "missdata.h"
 #include "initdata.h"
 #include "datafile.h"
+#include "ffjson.h"
+#include <string>
+#include <vector>
 
 #ifdef USE_SH_POOLS
 extern MEM_POOL gReadInMemPool;
@@ -14,6 +17,32 @@ int numMissileDatasets = 0;
 
 #define MISSILE_DIR "sim/misdata"
 #define MISSILE_DATASET "mistypes.lst"
+#define MISSILE_DATASET_JSON "mistypes.json"
+
+static float *AllocMissileFloats(int count)
+{
+    if (count <= 0)
+        return NULL;
+#ifdef USE_SH_POOLS
+    return (float *)MemAllocPtr(gReadInMemPool, sizeof(float) * count, 0);
+#else
+    return new float[count];
+#endif
+}
+
+static std::string TrimMissileLine(const char *s)
+{
+    if (!s)
+        return std::string();
+    const char *start = s;
+    while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n')
+        ++start;
+    const char *end = start + strlen(start);
+    while (end > start && (end[-1] == ' ' || end[-1] == '\t' ||
+                           end[-1] == '\r' || end[-1] == '\n'))
+        --end;
+    return std::string(start, static_cast<size_t>(end - start));
+}
 
 void MissileClass::ReadInput(int idx)
 {
@@ -34,13 +63,67 @@ void ReadAllMissileData(void)
     char buffer[80];
     char fileName[_MAX_PATH];
     char fName[_MAX_PATH];
+    std::vector<std::string> mslNames;
+    bool listLoadedFromJson = false;
 
-    // open input file
-    sprintf(fileName, "%s/%s\0", MISSILE_DIR, MISSILE_DATASET);
-    mslList = SimlibFileClass::Open(fileName, SIMLIB_READ);
-    F4Assert(mslList);
+    // 1. Try mistypes.json first; fall back to legacy mistypes.lst.
+    {
+        sprintf(fileName, "%s/%s", MISSILE_DIR, MISSILE_DATASET_JSON);
+        FFJson listJson;
+        if (FFJsonLoadSimFile(fileName, listJson))
+        {
+            const FFJson *arr = nullptr;
+            if (listJson.IsArray())
+                arr = &listJson;
+            else if (listJson.IsObject())
+                arr = listJson.FindIgnoreCase("missiles");
 
-    numMissileDatasets = atoi(mslList->GetNext());
+            if (arr && arr->IsArray() && !arr->Empty())
+            {
+                mslNames.reserve(arr->Size());
+                for (size_t k = 0; k < arr->Size(); ++k)
+                {
+                    const FFJson *item = arr->At(k);
+                    if (item && item->IsString())
+                        mslNames.push_back(
+                            TrimMissileLine(item->AsString().c_str()));
+                }
+                if (!mslNames.empty())
+                    listLoadedFromJson = true;
+            }
+        }
+    }
+
+    if (!listLoadedFromJson)
+    {
+        sprintf(fileName, "%s/%s\0", MISSILE_DIR, MISSILE_DATASET);
+        mslList = SimlibFileClass::Open(fileName, SIMLIB_READ);
+        F4Assert(mslList);
+
+        int count = atoi(mslList->GetNext());
+        mslNames.reserve(count > 0 ? count : 0);
+        for (i = 0; i < count; i++)
+        {
+            mslList->ReadLine(buffer, 80);
+            mslNames.push_back(TrimMissileLine(buffer));
+        }
+        mslList->Close();
+        delete mslList;
+
+        if (g_bExportJson && !mslNames.empty())
+        {
+            FFJson listRoot = FFJson::Object();
+            listRoot.Set("version", 1);
+            FFJson arr = FFJson::Array();
+            for (const auto &nm : mslNames)
+                arr.Push(FFJson(nm));
+            listRoot.Set("missiles", std::move(arr));
+            sprintf(fileName, "%s/%s", MISSILE_DIR, MISSILE_DATASET_JSON);
+            FFJsonSaveSimFile(fileName, listRoot, 2);
+        }
+    }
+
+    numMissileDatasets = static_cast<int>(mslNames.size());
 #ifdef USE_SH_POOLS
     missileDataset = (MissileDataSetClass *)MemAllocPtr(
         gReadInMemPool, sizeof(MissileDataSetClass) * numMissileDatasets, 0);
@@ -50,26 +133,50 @@ void ReadAllMissileData(void)
 
     for (i = 0; i < numMissileDatasets; i++)
     {
-        mslList->ReadLine(buffer, 80);
-        // Open the basic input file for the missile
-        sprintf(fName, "%s/%s.dat", MISSILE_DIR, buffer);
-        inputFile = SimlibFileClass::Open(fName, SIMLIB_READ);
-        F4Assert(inputFile);
-        // 2002-03-08 ADDED BY S.G. Why not read the name while we're at it...
-        strncpy(missileDataset[i].name, buffer, sizeof(missileDataset[i].name));
+        const std::string &mslName = mslNames[i];
+        strncpy(missileDataset[i].name, mslName.c_str(),
+                sizeof(missileDataset[i].name));
         missileDataset[i].name[sizeof(missileDataset[i].name) - 1] = '\0';
-        // END OF ADDED SECTION 2002-03-08
-        missileDataset[i].inputData = MissileInputRead(inputFile);
-        missileDataset[i].aeroData = MissileAeroRead(inputFile);
-        missileDataset[i].engineData = MissileEngineRead(inputFile);
-        missileDataset[i].rangeData = MissileRangeRead(inputFile);
-        missileDataset[i].auxData = MissileAuxAeroRead(inputFile); // JPO
-        inputFile->Close();
-        delete inputFile;
-    }
 
-    mslList->Close();
-    delete mslList;
+        bool loadedJson = false;
+        {
+            sprintf(fName, "%s/%s.json", MISSILE_DIR, mslName.c_str());
+            FFJson mslJson;
+            if (FFJsonLoadSimFile(fName, mslJson))
+            {
+                if (ReadMissileDatasetJson(mslJson, missileDataset[i]))
+                {
+                    loadedJson = true;
+                }
+                else
+                {
+                    MonoPrint("Invalid missile JSON %s; falling back to .dat\n",
+                              fName);
+                }
+            }
+        }
+
+        if (!loadedJson)
+        {
+            sprintf(fName, "%s/%s.dat", MISSILE_DIR, mslName.c_str());
+            inputFile = SimlibFileClass::Open(fName, SIMLIB_READ);
+            F4Assert(inputFile);
+            missileDataset[i].inputData = MissileInputRead(inputFile);
+            missileDataset[i].aeroData = MissileAeroRead(inputFile);
+            missileDataset[i].engineData = MissileEngineRead(inputFile);
+            missileDataset[i].rangeData = MissileRangeRead(inputFile);
+            missileDataset[i].auxData = MissileAuxAeroRead(inputFile); // JPO
+            inputFile->Close();
+            delete inputFile;
+
+            if (g_bExportJson)
+            {
+                FFJson exported = SerializeMissileDatasetJson(missileDataset[i]);
+                sprintf(fName, "%s/%s.json", MISSILE_DIR, mslName.c_str());
+                FFJsonSaveSimFile(fName, exported, 2);
+            }
+        }
+    }
 }
 
 void FreeAllMissileData(void)
@@ -462,4 +569,408 @@ MissileAuxData *MissileAuxAeroRead(SimlibFileClass *inputFile)
 
     ParseSimlibFile(auxmissileData, AuxMissileDataDesc, inputFile);
     return (auxmissileData);
+}
+
+/********************************************************************/
+/* JSON Missile Data Loader & Serializer                            */
+/********************************************************************/
+static MissileInputData *MissileInputReadJson(const FFJson &obj)
+{
+    if (!obj.IsObject())
+        return NULL;
+
+#ifdef USE_SH_POOLS
+    MissileInputData *inputData = (MissileInputData *)MemAllocPtr(
+        gReadInMemPool, sizeof(MissileInputData), 0);
+#else
+    MissileInputData *inputData = new MissileInputData;
+#endif
+    memset(inputData, 0, sizeof(MissileInputData));
+
+    auto getF = [&](const char *k, float def = 0.0f) -> float
+    {
+        const FFJson *v = obj.FindIgnoreCase(k);
+        return (v && v->IsNumber()) ? v->AsFloat(def) : def;
+    };
+    auto getI = [&](const char *k, int def = 0) -> int
+    {
+        const FFJson *v = obj.FindIgnoreCase(k);
+        return (v && (v->IsNumber() || v->IsBool())) ? v->AsInt(def) : def;
+    };
+
+    inputData->maxTof = getF("maxTof");
+    inputData->mslpk = getF("mslpk");
+    inputData->wm0 = getF("wm0");
+    inputData->wp0 = getF("wp0");
+    inputData->totalImpulse = getF("totalImpulse");
+    inputData->area = getF("area");
+    inputData->nozzleArea = getF("nozzleArea");
+    inputData->length = getF("length");
+    inputData->aoamax = getF("aoaMax");
+    inputData->aoamin = getF("aoaMin");
+    inputData->betmax = getF("betaMax");
+    inputData->betmin = getF("betaMin");
+    inputData->mslVmin = getF("mslVmin");
+    inputData->gimlim = getF("gimbalLimitDeg") * DTR;
+    inputData->gmdmax = getF("gimbalMaxRateDeg") * DTR;
+    inputData->atamax = getF("ataMaxDeg") * DTR;
+    inputData->guidanceDelay = getF("guidanceDelay");
+    inputData->mslBiasn = getF("mslBiasn");
+    inputData->mslGnav = getF("mslGnav");
+    inputData->mslBwap = getF("mslBwap");
+    inputData->mslActiveTtg = getF("mslActiveTtg");
+    inputData->seekerType = getI("seekerType");
+    inputData->seekerVersion = getI("seekerVersion");
+    inputData->displayType = getI("displayType");
+    inputData->mslLoftTime = getF("mslLoftTime");
+    inputData->boostguidesec = getF("boostguidesec");
+    inputData->terminalguiderange = getF("terminalguiderange");
+    inputData->boostguideSensorPrecision = getF("boostguideSensorPrecision");
+    inputData->sustainguideSensorPrecision =
+        getF("sustainguideSensorPrecision");
+    inputData->terminalguideSensorPrecision =
+        getF("terminalguideSensorPrecision");
+    inputData->boostguideLead = getF("boostguideLead");
+    inputData->sustainguideLead = getF("sustainguideLead");
+    inputData->terminalguideLead = getF("terminalguideLead");
+    inputData->boostguideGnav = getF("boostguideGnav");
+    inputData->sustainguideGnav = getF("sustainguideGnav");
+    inputData->terminalguideGnav = getF("terminalguideGnav");
+    inputData->boostguideBwap = getF("boostguideBwap");
+    inputData->sustainguideBwap = getF("sustainguideBwap");
+    inputData->terminalguideBwap = getF("terminalguideBwap");
+    return inputData;
+}
+
+static FFJson SerializeMissileInputJson(const MissileInputData *d)
+{
+    FFJson obj = FFJson::Object();
+    if (!d)
+        return obj;
+
+    obj.Set("maxTof", FFJson(d->maxTof));
+    obj.Set("mslpk", FFJson(d->mslpk));
+    obj.Set("wm0", FFJson(d->wm0));
+    obj.Set("wp0", FFJson(d->wp0));
+    obj.Set("totalImpulse", FFJson(d->totalImpulse));
+    obj.Set("area", FFJson(d->area));
+    obj.Set("nozzleArea", FFJson(d->nozzleArea));
+    obj.Set("length", FFJson(d->length));
+    obj.Set("aoaMax", FFJson(d->aoamax));
+    obj.Set("aoaMin", FFJson(d->aoamin));
+    obj.Set("betaMax", FFJson(d->betmax));
+    obj.Set("betaMin", FFJson(d->betmin));
+    obj.Set("mslVmin", FFJson(d->mslVmin));
+    obj.Set("gimbalLimitDeg", FFJson(d->gimlim * RTD));
+    obj.Set("gimbalMaxRateDeg", FFJson(d->gmdmax * RTD));
+    obj.Set("ataMaxDeg", FFJson(d->atamax * RTD));
+    obj.Set("guidanceDelay", FFJson(d->guidanceDelay));
+    obj.Set("mslBiasn", FFJson(d->mslBiasn));
+    obj.Set("mslGnav", FFJson(d->mslGnav));
+    obj.Set("mslBwap", FFJson(d->mslBwap));
+    obj.Set("mslActiveTtg", FFJson(d->mslActiveTtg));
+    obj.Set("seekerType", FFJson(d->seekerType));
+    obj.Set("seekerVersion", FFJson(d->seekerVersion));
+    obj.Set("displayType", FFJson(d->displayType));
+    obj.Set("mslLoftTime", FFJson(d->mslLoftTime));
+    obj.Set("boostguidesec", FFJson(d->boostguidesec));
+    obj.Set("terminalguiderange", FFJson(d->terminalguiderange));
+    obj.Set("boostguideSensorPrecision", FFJson(d->boostguideSensorPrecision));
+    obj.Set("sustainguideSensorPrecision",
+            FFJson(d->sustainguideSensorPrecision));
+    obj.Set("terminalguideSensorPrecision",
+            FFJson(d->terminalguideSensorPrecision));
+    obj.Set("boostguideLead", FFJson(d->boostguideLead));
+    obj.Set("sustainguideLead", FFJson(d->sustainguideLead));
+    obj.Set("terminalguideLead", FFJson(d->terminalguideLead));
+    obj.Set("boostguideGnav", FFJson(d->boostguideGnav));
+    obj.Set("sustainguideGnav", FFJson(d->sustainguideGnav));
+    obj.Set("terminalguideGnav", FFJson(d->terminalguideGnav));
+    obj.Set("boostguideBwap", FFJson(d->boostguideBwap));
+    obj.Set("sustainguideBwap", FFJson(d->sustainguideBwap));
+    obj.Set("terminalguideBwap", FFJson(d->terminalguideBwap));
+    return obj;
+}
+
+static MissileAeroData *MissileAeroReadJson(const FFJson &obj)
+{
+    if (!obj.IsObject())
+        return NULL;
+
+    const FFJson *jmach = obj.FindIgnoreCase("mach");
+    const FFJson *jalpha = obj.FindIgnoreCase("alpha");
+    const FFJson *jcz = obj.FindIgnoreCase("cz");
+    const FFJson *jcx = obj.FindIgnoreCase("cx");
+    if (!jmach || !jalpha || !jmach->IsArray() || !jalpha->IsArray() ||
+        jmach->Empty() || jalpha->Empty())
+        return NULL;
+
+    int numMach = static_cast<int>(jmach->Size());
+    int numAlpha = static_cast<int>(jalpha->Size());
+
+#ifdef USE_SH_POOLS
+    MissileAeroData *aeroData = (MissileAeroData *)MemAllocPtr(
+        gReadInMemPool, sizeof(MissileAeroData), 0);
+#else
+    MissileAeroData *aeroData = new MissileAeroData;
+#endif
+    aeroData->numMach = numMach;
+    aeroData->numAlpha = numAlpha;
+    aeroData->mach = AllocMissileFloats(numMach);
+    aeroData->alpha = AllocMissileFloats(numAlpha);
+    aeroData->cz = AllocMissileFloats(numMach * numAlpha);
+    aeroData->cx = AllocMissileFloats(numMach * numAlpha);
+
+    const FFJson *jczScale = obj.FindIgnoreCase("czScale");
+    const FFJson *jcxScale = obj.FindIgnoreCase("cxScale");
+    float czScale = jczScale ? jczScale->AsFloat(1.0f) : 1.0f;
+    float cxScale = jcxScale ? jcxScale->AsFloat(1.0f) : 1.0f;
+
+    if (!JsonToFloatArray(jmach, aeroData->mach, numMach) ||
+        !JsonToFloatArray(jalpha, aeroData->alpha, numAlpha) ||
+        !JsonToFloatGrid(jcz, aeroData->cz, numMach, numAlpha) ||
+        !JsonToFloatGrid(jcx, aeroData->cx, numMach, numAlpha))
+    {
+        delete aeroData;
+        return NULL;
+    }
+
+    int total = numMach * numAlpha;
+    if (czScale != 1.0f)
+    {
+        for (int k = 0; k < total; ++k)
+            aeroData->cz[k] *= czScale;
+    }
+    if (cxScale != 1.0f)
+    {
+        for (int k = 0; k < total; ++k)
+            aeroData->cx[k] *= cxScale;
+    }
+
+    return aeroData;
+}
+
+static FFJson SerializeMissileAeroJson(const MissileAeroData *aero)
+{
+    FFJson obj = FFJson::Object();
+    if (!aero)
+        return obj;
+
+    obj.Set("mach", JsonFromFloatArray(aero->mach, aero->numMach));
+    obj.Set("alpha", JsonFromFloatArray(aero->alpha, aero->numAlpha));
+    obj.Set("czScale", FFJson(1.0f));
+    obj.Set("cz", JsonFromFloatGrid(aero->cz, aero->numMach, aero->numAlpha));
+    obj.Set("cxScale", FFJson(1.0f));
+    obj.Set("cx", JsonFromFloatGrid(aero->cx, aero->numMach, aero->numAlpha));
+    return obj;
+}
+
+static MissileEngineData *MissileEngineReadJson(const FFJson &obj)
+{
+    if (!obj.IsObject())
+        return NULL;
+
+    const FFJson *jtimes = obj.FindIgnoreCase("times");
+    const FFJson *jthrust = obj.FindIgnoreCase("thrust");
+    if (!jtimes || !jthrust || !jtimes->IsArray() || !jthrust->IsArray() ||
+        jtimes->Empty() || jtimes->Size() != jthrust->Size())
+        return NULL;
+
+    int numBreaks = static_cast<int>(jtimes->Size());
+#ifdef USE_SH_POOLS
+    MissileEngineData *engineData = (MissileEngineData *)MemAllocPtr(
+        gReadInMemPool, sizeof(MissileEngineData), 0);
+#else
+    MissileEngineData *engineData = new MissileEngineData;
+#endif
+    engineData->numBreaks = numBreaks;
+    engineData->times = AllocMissileFloats(numBreaks);
+    engineData->thrust = AllocMissileFloats(numBreaks);
+
+    if (!JsonToFloatArray(jtimes, engineData->times, numBreaks) ||
+        !JsonToFloatArray(jthrust, engineData->thrust, numBreaks))
+    {
+        delete engineData;
+        return NULL;
+    }
+
+    return engineData;
+}
+
+static FFJson SerializeMissileEngineJson(const MissileEngineData *eng)
+{
+    FFJson obj = FFJson::Object();
+    if (!eng)
+        return obj;
+
+    obj.Set("times", JsonFromFloatArray(eng->times, eng->numBreaks));
+    obj.Set("thrust", JsonFromFloatArray(eng->thrust, eng->numBreaks));
+    return obj;
+}
+
+static MissileRangeData *MissileRangeReadJson(const FFJson &obj)
+{
+    if (!obj.IsObject())
+        return NULL;
+
+    const FFJson *jalt = obj.FindIgnoreCase("alt");
+    const FFJson *jvel = obj.FindIgnoreCase("vel");
+    const FFJson *jasp = obj.FindIgnoreCase("aspect");
+    const FFJson *jdata = obj.FindIgnoreCase("data");
+    if (!jalt || !jvel || !jasp || !jdata || !jalt->IsArray() ||
+        !jvel->IsArray() || !jasp->IsArray() || !jdata->IsArray() ||
+        jalt->Empty() || jvel->Empty() || jasp->Empty())
+        return NULL;
+
+    int numAlt = static_cast<int>(jalt->Size());
+    int numVel = static_cast<int>(jvel->Size());
+    int numAspect = static_cast<int>(jasp->Size());
+    if (numAlt >= 100 || numVel >= 100 || numAspect >= 100)
+        return NULL;
+
+#ifdef USE_SH_POOLS
+    MissileRangeData *rangeData = (MissileRangeData *)MemAllocPtr(
+        gReadInMemPool, sizeof(MissileRangeData), 0);
+#else
+    MissileRangeData *rangeData = new MissileRangeData;
+#endif
+    rangeData->numAltBreakpoints = numAlt;
+    rangeData->numVelBreakpoints = numVel;
+    rangeData->numAspectBreakpoints = numAspect;
+    rangeData->altBreakpoints = AllocMissileFloats(numAlt);
+    rangeData->velBreakpoints = AllocMissileFloats(numVel);
+    rangeData->aspectBreakpoints = AllocMissileFloats(numAspect);
+    rangeData->data = AllocMissileFloats(numAlt * numVel * numAspect);
+
+    const FFJson *jscale = obj.FindIgnoreCase("scale");
+    float scale = jscale ? jscale->AsFloat(1.0f) : 1.0f;
+
+    bool ok = JsonToFloatArray(jalt, rangeData->altBreakpoints, numAlt) &&
+              JsonToFloatArray(jvel, rangeData->velBreakpoints, numVel) &&
+              JsonToFloatArray(jasp, rangeData->aspectBreakpoints, numAspect) &&
+              static_cast<int>(jdata->Size()) >= numAlt;
+
+    if (ok)
+    {
+        for (int i = 0; i < numAlt && ok; ++i)
+        {
+            const FFJson *altSlice = jdata->At(static_cast<size_t>(i));
+            ok = JsonToFloatGrid(altSlice,
+                                 rangeData->data + i * numVel * numAspect,
+                                 numVel, numAspect);
+        }
+    }
+
+    if (!ok)
+    {
+        delete rangeData;
+        return NULL;
+    }
+
+    if (scale != 1.0f)
+    {
+        int total = numAlt * numVel * numAspect;
+        for (int k = 0; k < total; ++k)
+            rangeData->data[k] *= scale;
+    }
+
+    return rangeData;
+}
+
+static FFJson SerializeMissileRangeJson(const MissileRangeData *rng)
+{
+    FFJson obj = FFJson::Object();
+    if (!rng)
+        return obj;
+
+    obj.Set("scale", FFJson(1.0f));
+    obj.Set("alt", JsonFromFloatArray(rng->altBreakpoints,
+                                      rng->numAltBreakpoints));
+    obj.Set("vel", JsonFromFloatArray(rng->velBreakpoints,
+                                      rng->numVelBreakpoints));
+    obj.Set("aspect", JsonFromFloatArray(rng->aspectBreakpoints,
+                                         rng->numAspectBreakpoints));
+
+    FFJson slices = FFJson::Array();
+    for (int i = 0; i < rng->numAltBreakpoints; ++i)
+    {
+        const float *slicePtr =
+            rng->data + i * rng->numVelBreakpoints * rng->numAspectBreakpoints;
+        slices.Push(JsonFromFloatGrid(slicePtr, rng->numVelBreakpoints,
+                                      rng->numAspectBreakpoints));
+    }
+    obj.Set("data", std::move(slices));
+    return obj;
+}
+
+bool ReadMissileDatasetJson(const FFJson &root, MissileDataSetClass &dataset)
+{
+    if (!root.IsObject())
+        return false;
+
+    const FFJson *jin = root.FindIgnoreCase("input");
+    const FFJson *jaero = root.FindIgnoreCase("aero");
+    const FFJson *jeng = root.FindIgnoreCase("engine");
+    const FFJson *jrng = root.FindIgnoreCase("range");
+    if (!jin || !jaero || !jeng || !jrng)
+        return false;
+
+    MissileInputData *inData = MissileInputReadJson(*jin);
+    if (!inData)
+        return false;
+
+    MissileAeroData *aero = MissileAeroReadJson(*jaero);
+    if (!aero)
+    {
+        delete inData;
+        return false;
+    }
+
+    MissileEngineData *eng = MissileEngineReadJson(*jeng);
+    if (!eng)
+    {
+        delete inData;
+        delete aero;
+        return false;
+    }
+
+    MissileRangeData *rng = MissileRangeReadJson(*jrng);
+    if (!rng)
+    {
+        delete inData;
+        delete aero;
+        delete eng;
+        return false;
+    }
+
+    MissileAuxData *aux = new MissileAuxData();
+    const FFJson *jaux = root.FindIgnoreCase("aux");
+    if (jaux && jaux->IsObject())
+        ParseJsonFields(aux, AuxMissileDataDesc, *jaux);
+    else
+        Initialise(aux, AuxMissileDataDesc);
+
+    dataset.inputData = inData;
+    dataset.aeroData = aero;
+    dataset.engineData = eng;
+    dataset.rangeData = rng;
+    dataset.auxData = aux;
+    return true;
+}
+
+FFJson SerializeMissileDatasetJson(const MissileDataSetClass &dataset)
+{
+    FFJson root = FFJson::Object();
+    root.Set("version", 1);
+    if (dataset.name[0])
+        root.Set("name", dataset.name);
+    root.Set("input", SerializeMissileInputJson(dataset.inputData));
+    root.Set("aero", SerializeMissileAeroJson(dataset.aeroData));
+    root.Set("engine", SerializeMissileEngineJson(dataset.engineData));
+    root.Set("range", SerializeMissileRangeJson(dataset.rangeData));
+    if (dataset.auxData)
+        root.Set("aux", SerializeJsonFields(dataset.auxData, AuxMissileDataDesc));
+    else
+        root.Set("aux", FFJson::Object());
+    return root;
 }

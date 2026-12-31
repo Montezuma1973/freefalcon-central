@@ -6,6 +6,8 @@ class AeroData;
 class AuxAeroData; // JB 010714
 class EngineData;
 class SimlibFileClass;
+class FFJson;
+class LimiterMgrClass;
 
 class AeroDataSet
 {
@@ -63,6 +65,13 @@ AuxAeroData *AirframeAuxAeroRead(SimlibFileClass *inputFile); // JB 010714
 EngineData *AirframeEngineRead(SimlibFileClass *inputFile);
 RollData *AirframeFcsRead(SimlibFileClass *inputFile);
 void ReadData(float *inputData, SimlibFileClass *inputFile);
+
+bool ReadAirframeDatasetJson(const FFJson &root, AeroDataSet &dataset,
+                             LimiterMgrClass *limiterMgr, int datasetIdx);
+FFJson SerializeAirframeDatasetJson(const char *name,
+                                    const AeroDataSet &dataset,
+                                    const LimiterMgrClass *limiterMgr,
+                                    int datasetIdx);
 
 extern AeroDataSet *aeroDataset;
 #endif

@@ -82,9 +82,50 @@ VoiceMapper::~VoiceMapper()
         delete[] voiceflags;
 }
 
+#include "ffjson.h"
+
 // read in the camp file definitions
 void VoiceMapper::LoadVoices()
 {
+    // Try voicerange.json first; fall back to voicerange.dat.
+    bool jsonExists = false;
+    {
+        FILE *jf = OpenCampFile("voicerange", "json", "rb");
+        if (jf != NULL)
+        {
+            jsonExists = true;
+            FFJson root;
+            bool ok = FFJsonLoadFilePtr(jf, root);
+            CloseCampFile(jf);
+            const FFJson *arr =
+                ok ? (root.IsArray() ? &root : root.FindIgnoreCase("voices")) :
+                     nullptr;
+            if (arr && arr->IsArray())
+            {
+                memset(voiceflags, VOICE_NONE, sizeof *voiceflags * totalvoices);
+                for (size_t i = 0; i < arr->Size(); ++i)
+                {
+                    const FFJson *el = arr->At(i);
+                    if (!el || !el->IsObject())
+                        continue;
+                    const FFJson *jv = el->FindIgnoreCase("voice");
+                    const FFJson *jt = el->FindIgnoreCase("type");
+                    const FFJson *js = el->FindIgnoreCase("side");
+                    int voice = jv ? jv->AsInt(-1) : -1;
+                    if (voice < 0 || voice >= totalvoices)
+                        continue;
+                    unsigned int vtype = 0;
+                    if (jt && jt->IsString())
+                        vtype |= LookupName(jt->AsString().c_str());
+                    if (js && js->IsString())
+                        vtype |= LookupName(js->AsString().c_str());
+                    voiceflags[voice] |= vtype;
+                }
+                return;
+            }
+        }
+    }
+
     // default stuff
     FILE *fp = OpenCampFile("voicerange", "dat", "r");
 
@@ -104,6 +145,7 @@ void VoiceMapper::LoadVoices()
     char type[100];
     int voice;
     char side[100];
+    FFJson exportArr = FFJson::Array();
 
     while (fgets(buf, sizeof buf, fp))
     {
@@ -121,9 +163,32 @@ void VoiceMapper::LoadVoices()
         int vtype = LookupName(type);
         vtype or_eq LookupName(side);
         voiceflags[voice] or_eq vtype;
+
+        if (g_bExportJson)
+        {
+            FFJson el = FFJson::Object();
+            el.Set("voice", voice);
+            el.Set("type", type);
+            el.Set("side", side);
+            exportArr.Push(std::move(el));
+        }
     }
 
     CloseCampFile(fp);
+
+    if (g_bExportJson && (!jsonExists || g_bForceExportJson) &&
+        !exportArr.Empty())
+    {
+        FILE *outFp = OpenCampFile("voicerange", "json", "wb");
+        if (outFp != NULL)
+        {
+            FFJson root = FFJson::Object();
+            root.Set("version", 1);
+            root.Set("voices", std::move(exportArr));
+            FFJsonSaveFilePtr(outFp, root, 2);
+            CloseCampFile(outFp);
+        }
+    }
 }
 
 unsigned int VoiceMapper::LookupName(const char *name)

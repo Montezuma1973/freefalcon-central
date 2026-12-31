@@ -33,6 +33,7 @@ extern bool g_bUse_DX_Engine;
 #include "f4error.h"
 #include "simfiltr.h"
 #include "falclib/include/f4find.h"
+#include "ffjson.h"
 #include "falcmesg.h"
 #include "msginc/simdatatoggle.h"
 #include "cpmanager.h"
@@ -2203,7 +2204,7 @@ void OTWDriverClass::Enter(void)
     // sfr: take out invalid chars
 
 
-    // RV - Biker - Read res from dat file
+    // RV - Biker - Read res from dat/json file
     int resX = 0;
     int resY = 0;
 
@@ -2213,7 +2214,28 @@ void OTWDriverClass::Enter(void)
     FindCockpit("ckpit_res.dat", (Vis_Types)eCPVisType, eCPName, eCPNameNCTR,
                 strCPFile, FALSE);
 
-    FILE* pcockpitResFile = fopen(strCPFile, "r");
+    bool resLoadedFromJson = false;
+    {
+        std::string resJsonPath(strCPFile);
+        size_t dot = resJsonPath.find_last_of('.');
+        size_t slash = resJsonPath.find_last_of("/\\");
+        if (dot != std::string::npos &&
+            (slash == std::string::npos || dot > slash))
+            resJsonPath.resize(dot);
+        resJsonPath += ".json";
+
+        FFJson resRoot;
+        if (FFJsonLoadFile(resJsonPath.c_str(), resRoot) && resRoot.IsObject())
+        {
+            const FFJson* jx = resRoot.FindIgnoreCase("resX");
+            const FFJson* jy = resRoot.FindIgnoreCase("resY");
+            if (jx) resX = jx->AsInt(0);
+            if (jy) resY = jy->AsInt(0);
+            resLoadedFromJson = true;
+        }
+    }
+
+    FILE* pcockpitResFile = resLoadedFromJson ? NULL : fopen(strCPFile, "r");
 
     if (pcockpitResFile not_eq NULL)
     {
@@ -2230,18 +2252,20 @@ void OTWDriverClass::Enter(void)
             ptoken = FindToken(&plinePtr, pseparators);
         }
 
-        while (not feof(pcockpitResFile) and strcmpi(ptoken, END_MARKER))
+        while (not feof(pcockpitResFile) and ptoken and strcmpi(ptoken, END_MARKER))
         {
             if (not strcmpi(ptoken, "resX"))
             {
                 ptoken = FindToken(&plinePtr, pseparators);
-                sscanf(ptoken, "%d", &resX);
+                if (ptoken)
+                    sscanf(ptoken, "%d", &resX);
             }
 
             if (not strcmpi(ptoken, "resY"))
             {
                 ptoken = FindToken(&plinePtr, pseparators);
-                sscanf(ptoken, "%d", &resY);
+                if (ptoken)
+                    sscanf(ptoken, "%d", &resY);
             }
 
             fgets(plineBuffer, lineLen, pcockpitResFile);
@@ -2250,6 +2274,22 @@ void OTWDriverClass::Enter(void)
         }
 
         fclose(pcockpitResFile);
+
+        if (g_bExportJson && resX > 0 && resY > 0)
+        {
+            std::string resJsonPath(strCPFile);
+            size_t dot = resJsonPath.find_last_of('.');
+            size_t slash = resJsonPath.find_last_of("/\\");
+            if (dot != std::string::npos &&
+                (slash == std::string::npos || dot > slash))
+                resJsonPath.resize(dot);
+            resJsonPath += ".json";
+            FFJson resRoot = FFJson::Object();
+            resRoot.Set("version", 1);
+            resRoot.Set("resX", resX);
+            resRoot.Set("resY", resY);
+            FFJsonSaveFile(resJsonPath.c_str(), resRoot, 2);
+        }
     }
 
     if (resX > 0 and resY > 0)

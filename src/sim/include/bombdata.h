@@ -4,6 +4,7 @@
 // Added 2003-11-10 by MLR
 
 class SimlibFileClass;
+class FFJson;
 
 
 #define BOMB_ID_VER 0
@@ -73,6 +74,8 @@ extern int numBombDatasets;
 void ReadAllBombData(void);
 void BombOpenFiles(char *bombname);
 BombAuxData *BombAuxAeroRead(SimlibFileClass *inputFile);
+bool ReadBombDatasetJson(const FFJson &root, BombDataSetClass &dataset);
+FFJson SerializeBombDatasetJson(const BombDataSetClass &dataset);
 
 /******************************************************/
 

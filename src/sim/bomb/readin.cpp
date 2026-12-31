@@ -6,6 +6,9 @@
 #include "bombdata.h"
 #include "initdata.h"
 #include "datafile.h"
+#include "ffjson.h"
+#include <string>
+#include <vector>
 
 #ifdef USE_SH_POOLS
 extern MEM_POOL gReadInMemPool;
@@ -16,6 +19,21 @@ int numBombDatasets = 0;
 
 #define Bomb_DIR "sim/bombdata"
 #define Bomb_DATASET "bombtypes.lst"
+#define Bomb_DATASET_JSON "bombtypes.json"
+
+static std::string TrimBombLine(const char* s)
+{
+    if (!s)
+        return std::string();
+    const char* start = s;
+    while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n')
+        ++start;
+    const char* end = start + strlen(start);
+    while (end > start && (end[-1] == ' ' || end[-1] == '\t' ||
+                           end[-1] == '\r' || end[-1] == '\n'))
+        --end;
+    return std::string(start, static_cast<size_t>(end - start));
+}
 
 BombAuxData DefaultBombAuxData;
 
@@ -82,58 +100,122 @@ void ReadAllBombData(void)
     char buffer[80];
     char fileName[_MAX_PATH];
     char fName[_MAX_PATH];
+    std::vector<std::string> bombNames;
+    bool listLoadedFromJson = false;
 
     memset(&DefaultBombAuxData, 0, sizeof(DefaultBombAuxData));
     DefaultBombAuxData.lauRippleTime = 10;
-    /*
-    DefaultBombAuxData.cbuStrengthModel=0;
-    DefaultBombAuxData.cbuLethalHeight=0;
-    DefaultBombAuxData.cbuIneffectiveHeight=0;
-    DefaultBombAuxData.sndFlightSFX=0;
-    */
 
-    /*-----------------*/
-    /* open input file */
-    /*-----------------*/
-    sprintf(fileName, "%s/%s\0", Bomb_DIR, Bomb_DATASET);
-    mslList = SimlibFileClass::Open(fileName, SIMLIB_READ);
+    // 1. Try bombtypes.json first; fall back to bombtypes.lst.
+    {
+        sprintf(fileName, "%s/%s", Bomb_DIR, Bomb_DATASET_JSON);
+        FFJson listJson;
+        if (FFJsonLoadSimFile(fileName, listJson))
+        {
+            const FFJson* arr = nullptr;
+            if (listJson.IsArray())
+                arr = &listJson;
+            else if (listJson.IsObject())
+                arr = listJson.FindIgnoreCase("bombs");
 
-    //   F4Assert(mslList);
-    if (not mslList) // MLR 2003-11-11 Prevent CTD if files are missing.
-        return;
+            if (arr && arr->IsArray() && !arr->Empty())
+            {
+                bombNames.reserve(arr->Size());
+                for (size_t k = 0; k < arr->Size(); ++k)
+                {
+                    const FFJson* item = arr->At(k);
+                    if (item && item->IsString())
+                        bombNames.push_back(
+                            TrimBombLine(item->AsString().c_str()));
+                }
+                if (!bombNames.empty())
+                    listLoadedFromJson = true;
+            }
+        }
+    }
 
-    numBombDatasets = atoi(mslList->GetNext());
+    if (!listLoadedFromJson)
+    {
+        sprintf(fileName, "%s/%s\0", Bomb_DIR, Bomb_DATASET);
+        mslList = SimlibFileClass::Open(fileName, SIMLIB_READ);
+
+        if (not mslList) // MLR 2003-11-11 Prevent CTD if files are missing.
+            return;
+
+        int count = atoi(mslList->GetNext());
+        bombNames.reserve(count > 0 ? count : 0);
+        for (i = 0; i < count; i++)
+        {
+            mslList->ReadLine(buffer, 80);
+            bombNames.push_back(TrimBombLine(buffer));
+        }
+        mslList->Close();
+        delete mslList;
+
+        if (g_bExportJson && !bombNames.empty())
+        {
+            FFJson listRoot = FFJson::Object();
+            listRoot.Set("version", 1);
+            FFJson arr = FFJson::Array();
+            for (const auto& nm : bombNames)
+                arr.Push(FFJson(nm));
+            listRoot.Set("bombs", std::move(arr));
+            sprintf(fileName, "%s/%s", Bomb_DIR, Bomb_DATASET_JSON);
+            FFJsonSaveSimFile(fileName, listRoot, 2);
+        }
+    }
+
+    numBombDatasets = static_cast<int>(bombNames.size());
 #ifdef USE_SH_POOLS
     BombDataset = (BombDataSetClass*)MemAllocPtr(
         gReadInMemPool, sizeof(BombDataSetClass) * numBombDatasets, 0);
 #else
     BombDataset = new BombDataSetClass[numBombDatasets];
 #endif
-    memset(BombDataset, 0, sizeof(BombDataset));
+    memset(BombDataset, 0, sizeof(BombDataSetClass) * numBombDatasets);
 
     for (i = 0; i < numBombDatasets; i++)
     {
-        mslList->ReadLine(buffer, 80);
-        /*-------------------------------------------*/
-        /* Open the basic input file for the Bomb */
-        /*-------------------------------------------*/
-        sprintf(fName, "%s/%s.dat", Bomb_DIR, buffer);
-        inputFile = SimlibFileClass::Open(fName, SIMLIB_READ);
+        const std::string& bombName = bombNames[i];
+        strncpy(BombDataset[i].name, bombName.c_str(),
+                sizeof(BombDataset[i].name));
+        BombDataset[i].name[sizeof(BombDataset[i].name) - 1] = '\0';
 
-        //F4Assert(inputFile);
-        if (inputFile)
+        bool loadedJson = false;
         {
-            strncpy(BombDataset[i].name, buffer, sizeof(BombDataset[i].name));
-            BombDataset[i].name[sizeof(BombDataset[i].name) - 1] = '\0';
-            BombDataset[i].inputData = BombInputRead(inputFile);
-            BombDataset[i].auxData = BombAuxAeroRead(inputFile); // JPO
-            inputFile->Close();
-            delete inputFile;
+            sprintf(fName, "%s/%s.json", Bomb_DIR, bombName.c_str());
+            FFJson bombJson;
+            if (FFJsonLoadSimFile(fName, bombJson))
+            {
+                if (ReadBombDatasetJson(bombJson, BombDataset[i]))
+                    loadedJson = true;
+                else
+                    MonoPrint("Invalid bomb JSON %s; falling back to .dat\n",
+                              fName);
+            }
+        }
+
+        if (!loadedJson)
+        {
+            sprintf(fName, "%s/%s.dat", Bomb_DIR, bombName.c_str());
+            inputFile = SimlibFileClass::Open(fName, SIMLIB_READ);
+
+            if (inputFile)
+            {
+                BombDataset[i].inputData = BombInputRead(inputFile);
+                BombDataset[i].auxData = BombAuxAeroRead(inputFile); // JPO
+                inputFile->Close();
+                delete inputFile;
+
+                if (g_bExportJson)
+                {
+                    FFJson exported = SerializeBombDatasetJson(BombDataset[i]);
+                    sprintf(fName, "%s/%s.json", Bomb_DIR, bombName.c_str());
+                    FFJsonSaveSimFile(fName, exported, 2);
+                }
+            }
         }
     }
-
-    mslList->Close();
-    delete mslList;
 }
 
 void FreeAllBombData(void)
@@ -194,6 +276,47 @@ BombAuxData* BombAuxAeroRead(SimlibFileClass* inputFile)
     }
 
     return (auxBombData);
+}
+
+bool ReadBombDatasetJson(const FFJson& root, BombDataSetClass& dataset)
+{
+    if (!root.IsObject())
+        return false;
+
+#ifdef USE_SH_POOLS
+    BombInputData* inData =
+        (BombInputData*)MemAllocPtr(gReadInMemPool, sizeof(BombInputData), 0);
+#else
+    BombInputData* inData = new BombInputData;
+#endif
+    const FFJson* jver = root.FindIgnoreCase("inputVersion");
+    inData->Version = jver ? jver->AsInt(0) : 0;
+
+    BombAuxData* aux = new BombAuxData;
+    const FFJson* jaux = root.FindIgnoreCase("aux");
+    if (jaux && jaux->IsObject())
+        ParseJsonFields(aux, AuxBombDataDesc, *jaux);
+    else
+        ParseJsonFields(aux, AuxBombDataDesc, root);
+
+    dataset.inputData = inData;
+    dataset.auxData = aux;
+    return true;
+}
+
+FFJson SerializeBombDatasetJson(const BombDataSetClass& dataset)
+{
+    FFJson root = FFJson::Object();
+    root.Set("version", 1);
+    if (dataset.name[0])
+        root.Set("name", dataset.name);
+    root.Set("inputVersion",
+             dataset.inputData ? dataset.inputData->Version : 0);
+    if (dataset.auxData)
+        root.Set("aux", SerializeJsonFields(dataset.auxData, AuxBombDataDesc));
+    else
+        root.Set("aux", FFJson::Object());
+    return root;
 }
 #endif
 

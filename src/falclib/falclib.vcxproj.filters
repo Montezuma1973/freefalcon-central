@@ -98,6 +98,9 @@
     <ClCompile Include="F4find.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="ffjson.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="F4VU.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -413,6 +416,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Include\ehandler.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Include\ffjson.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Include\MsgInc\EjectMsg.h">

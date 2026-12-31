@@ -4,6 +4,8 @@
 #include "stdhdr.h"
 #include "simfile.h"
 
+class FFJson;
+
 typedef enum
 {
     ltLine = 0,
@@ -53,6 +55,7 @@ public:
     {
         ;
     }
+    virtual FFJson ToJson() const;
 };
 
 class LineLimiter : public Limiter
@@ -91,6 +94,7 @@ public:
     virtual void Setup(char *string);
     void Setup(float x1, float y1, float x2, float y2);
     virtual float Limit(float x);
+    virtual FFJson ToJson() const;
 };
 
 class ThreePointLimiter : public Limiter
@@ -130,6 +134,7 @@ public:
     virtual void Setup(char *string);
     void Setup(float *x, float *y);
     virtual float Limit(float x);
+    virtual FFJson ToJson() const;
 };
 
 class ValueLimiter : public Limiter
@@ -165,6 +170,7 @@ public:
     virtual void Setup(char *string);
     void Setup(float newValue);
     virtual float Limit(float x);
+    virtual FFJson ToJson() const;
 };
 
 class MinMaxLimiter : public Limiter
@@ -201,6 +207,7 @@ public:
     virtual void Setup(char *string);
     void Setup(float min, float max);
     virtual float Limit(float x);
+    virtual FFJson ToJson() const;
 };
 
 class PercentLimiter : public Limiter
@@ -236,6 +243,7 @@ public:
     virtual void Setup(char *string);
     void Setup(float newPercent);
     virtual float Limit(float x);
+    virtual FFJson ToJson() const;
 };
 
 typedef struct LimiterLink
@@ -255,6 +263,8 @@ public:
     LimiterMgrClass(int numDatasets);
     ~LimiterMgrClass(void);
     int ReadLimiters(SimlibFileClass *file, int dataset);
+    int ReadLimitersJson(const FFJson &obj, int dataset);
+    FFJson SerializeLimitersJson(int dataset) const;
     Limiter *GetLimiter(int key, int dataset);
     int HasLimiter(int key, int dataset);
 };

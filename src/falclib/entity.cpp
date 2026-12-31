@@ -3,6 +3,7 @@
 */
 #include <vector>
 #include "falclib.h"
+#include "ffjson.h"
 #include "entity.h"
 #include "classtbl.h"
 #include "feature.h"
@@ -1817,6 +1818,62 @@ void LoadRackTables()
     int ngrp;
     char buffer[MAX_PATH];
 
+    // Try Rack.json first; fall back to Rack.dat.
+    {
+        FFJson root;
+        bool loaded = false;
+        if ((fp = OpenCampFile("Rack", "json", "rb")) != NULL)
+        {
+            loaded = FFJsonLoadFilePtr(fp, root);
+            fclose(fp);
+        }
+        else
+        {
+            sprintf(buffer, "%s/%s", FalconObjectDataDir, "Rack.json");
+            loaded = FFJsonLoadFile(buffer, root);
+        }
+        if (loaded && root.IsObject())
+        {
+            const FFJson *jgroups = root.FindIgnoreCase("groups");
+            const FFJson *jracks = root.FindIgnoreCase("racks");
+            if (jgroups && jgroups->IsArray() && jracks && jracks->IsArray())
+            {
+                MaxRackGroups = static_cast<int>(jgroups->Size());
+                RackGroupTable = new RackGroup[MaxRackGroups];
+                for (int g = 0; g < MaxRackGroups; ++g)
+                {
+                    const FFJson *grp = jgroups->At(static_cast<size_t>(g));
+                    int n = (grp && grp->IsArray()) ?
+                                static_cast<int>(grp->Size()) :
+                                0;
+                    RackGroupTable[g].nentries = n;
+                    RackGroupTable[g].entries = new int[n];
+                    for (int k = 0; k < n; ++k)
+                        RackGroupTable[g].entries[k] =
+                            grp->At(static_cast<size_t>(k))->AsInt(0);
+                }
+
+                MaxRackObjects = static_cast<int>(jracks->Size());
+                RackObjectTable = new RackObject[MaxRackObjects];
+                memset(RackObjectTable, 0,
+                       sizeof(*RackObjectTable) * MaxRackObjects);
+                for (int r = 0; r < MaxRackObjects; ++r)
+                {
+                    const FFJson *rk = jracks->At(static_cast<size_t>(r));
+                    if (rk && rk->IsObject())
+                    {
+                        const FFJson *jct = rk->FindIgnoreCase("ctind");
+                        const FFJson *jocc = rk->FindIgnoreCase("maxOccupancy");
+                        RackObjectTable[r].ctind = jct ? jct->AsInt(0) : 0;
+                        RackObjectTable[r].maxoccupancy =
+                            jocc ? jocc->AsInt(0) : 0;
+                    }
+                }
+                return;
+            }
+        }
+    }
+
     if ((fp = OpenCampFile("Rack", "dat", "rt")) == NULL)
     {
         sprintf(buffer, "%s/%s", FalconObjectDataDir, "Rack.dat");
@@ -1935,6 +1992,34 @@ void LoadRackTables()
     }
 
     fclose(fp);
+
+    if (g_bExportJson && RackGroupTable && RackObjectTable)
+    {
+        FFJson root = FFJson::Object();
+        root.Set("version", 1);
+        FFJson groups = FFJson::Array();
+        for (int g = 0; g < MaxRackGroups; ++g)
+        {
+            FFJson arr = FFJson::Array();
+            for (int k = 0; k < RackGroupTable[g].nentries; ++k)
+                arr.Push(FFJson(RackGroupTable[g].entries[k]));
+            groups.Push(std::move(arr));
+        }
+        root.Set("groups", std::move(groups));
+
+        FFJson racks = FFJson::Array();
+        for (int r = 0; r < MaxRackObjects; ++r)
+        {
+            FFJson rk = FFJson::Object();
+            rk.Set("ctind", RackObjectTable[r].ctind);
+            rk.Set("maxOccupancy", RackObjectTable[r].maxoccupancy);
+            racks.Push(std::move(rk));
+        }
+        root.Set("racks", std::move(racks));
+
+        sprintf(buffer, "%s/%s", FalconObjectDataDir, "Rack.json");
+        FFJsonSaveFile(buffer, root, 2);
+    }
 }
 
 int FindBestRackID(int rackgroup, int count)
@@ -2117,6 +2202,235 @@ void RDLoadRackData(void)
     RDRackNode *rn = 0;
 
     RDUnloadRackData(); // just incase
+
+    // Try BMSRack.json first; fall back to BMSRack.dat.
+    {
+        static const char *const kWClassNames[] = {
+            "aim",  "rocket", "bomb", "gun", "ecm",   "tank",
+            "agm",  "harm",   "sam",  "gbu", "camera"};
+        const int kNumWClasses =
+            static_cast<int>(sizeof(kWClassNames) / sizeof(kWClassNames[0]));
+
+        FFJson root;
+        bool loaded = false;
+        if ((fp = OpenCampFile("BMSRack", "json", "rb")) != NULL)
+        {
+            loaded = FFJsonLoadFilePtr(fp, root);
+            fclose(fp);
+        }
+        else
+        {
+            sprintf(buffer, "%s/%s", FalconObjectDataDir, "BMSRack.json");
+            loaded = FFJsonLoadFile(buffer, root);
+        }
+
+        if (loaded && root.IsObject())
+        {
+            const FFJson *jracks = root.FindIgnoreCase("racks");
+            const FFJson *jgroups = root.FindIgnoreCase("groups");
+            if (jracks && jracks->IsArray())
+            {
+                for (size_t i = 0; i < jracks->Size(); ++i)
+                {
+                    const FFJson *jr = jracks->At(i);
+                    if (!jr || !jr->IsObject())
+                        continue;
+                    RDRackNode *node = new RDRackNode;
+                    if (!node)
+                        continue;
+                    RDRackList.AddTail(node);
+                    const FFJson *jn = jr->FindIgnoreCase("name");
+                    if (jn && jn->IsString())
+                    {
+                        strncpy(node->rackName, jn->AsString().c_str(), 31);
+                        node->rackName[31] = '\0';
+                    }
+                    const FFJson *jmn = jr->FindIgnoreCase("smsName");
+                    if (jmn && jmn->IsString())
+                    {
+                        strncpy(node->mnemonic, jmn->AsString().c_str(), 11);
+                        node->mnemonic[11] = '\0';
+                    }
+                    const FFJson *jct = jr->FindIgnoreCase("rackCT");
+                    if (jct)
+                        node->rackCT = jct->AsInt(0);
+                    const FFJson *jst = jr->FindIgnoreCase("stations");
+                    if (jst)
+                        node->stations = jst->AsInt(0);
+                    const FFJson *jany = jr->FindIgnoreCase("any");
+                    if (jany)
+                        node->any = jany->AsBool() ? 1 : 0;
+
+                    const FFJson *jrj = jr->FindIgnoreCase("rackJettModes");
+                    if (jrj && jrj->IsArray())
+                    {
+                        node->flags &=
+                            ~(RDF_EMERGENCY_JETT_RACK | RDF_SELECTIVE_JETT_RACK);
+                        for (size_t k = 0; k < jrj->Size(); ++k)
+                        {
+                            const std::string &m = jrj->At(k)->AsString();
+                            if (_stricmp(m.c_str(), "emergency") == 0)
+                                node->flags |= RDF_EMERGENCY_JETT_RACK;
+                            else if (_stricmp(m.c_str(), "selective") == 0)
+                                node->flags |= RDF_SELECTIVE_JETT_RACK;
+                        }
+                    }
+
+                    const FFJson *jwj = jr->FindIgnoreCase("weapJettModes");
+                    if (jwj && jwj->IsArray())
+                    {
+                        node->flags &= ~(RDF_EMERGENCY_JETT_WEAPON |
+                                         RDF_SELECTIVE_JETT_WEAPON);
+                        for (size_t k = 0; k < jwj->Size(); ++k)
+                        {
+                            const std::string &m = jwj->At(k)->AsString();
+                            if (_stricmp(m.c_str(), "emergency") == 0)
+                                node->flags |= RDF_EMERGENCY_JETT_WEAPON;
+                            else if (_stricmp(m.c_str(), "selective") == 0)
+                                node->flags |= RDF_SELECTIVE_JETT_WEAPON;
+                        }
+                    }
+
+                    const FFJson *jswd = jr->FindIgnoreCase("swd");
+                    if (jswd && jswd->IsArray())
+                    {
+                        for (size_t k = 0; k < jswd->Size(); ++k)
+                            node->swd.push_back(jswd->At(k)->AsInt(-1));
+                        node->swd.push_back(-1);
+                        node->swdCount = static_cast<int>(node->swd.size());
+                    }
+
+                    const FFJson *jwid = jr->FindIgnoreCase("wId");
+                    if (jwid && jwid->IsArray())
+                    {
+                        for (size_t k = 0; k < jwid->Size(); ++k)
+                            node->wId.push_back(jwid->At(k)->AsInt(-1));
+                        node->wId.push_back(-1);
+                        node->wIdCount = static_cast<int>(node->wId.size());
+                    }
+
+                    const FFJson *jwc = jr->FindIgnoreCase("wClass");
+                    if (jwc && jwc->IsArray())
+                    {
+                        for (size_t k = 0; k < jwc->Size(); ++k)
+                        {
+                            const FFJson *el = jwc->At(k);
+                            if (el->IsNumber())
+                            {
+                                node->wClass.push_back(el->AsInt(-1));
+                            }
+                            else if (el->IsString())
+                            {
+                                for (int c = 0; c < kNumWClasses; ++c)
+                                {
+                                    if (_stricmp(el->AsString().c_str(),
+                                                 kWClassNames[c]) == 0)
+                                    {
+                                        node->wClass.push_back(c);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        node->wClass.push_back(-1);
+                        node->wClassCount =
+                            static_cast<int>(node->wClass.size());
+                    }
+
+                    const FFJson *jlo = jr->FindIgnoreCase("loadOrders");
+                    if (jlo && jlo->IsArray())
+                    {
+                        for (size_t k = 0; k < jlo->Size(); ++k)
+                        {
+                            const FFJson *ord = jlo->At(k);
+                            if (!ord || !ord->IsArray())
+                                continue;
+                            RDLoadOrderNode *lon =
+                                new RDLoadOrderNode(static_cast<int>(ord->Size()));
+                            for (size_t m = 0; m < ord->Size(); ++m)
+                                lon->loadOrder[m] = ord->At(m)->AsInt(0);
+                            node->loadOrder.AddTail((ANode *)lon);
+                        }
+                    }
+                }
+            }
+
+            if (jgroups && jgroups->IsArray())
+            {
+                for (size_t i = 0; i < jgroups->Size(); ++i)
+                {
+                    const FFJson *jg = jgroups->At(i);
+                    if (!jg || !jg->IsObject())
+                        continue;
+                    RDHardpointNode *hpNode = new RDHardpointNode;
+                    if (!hpNode)
+                        continue;
+                    const FFJson *jid = jg->FindIgnoreCase("groupId");
+                    hpNode->groupId = jid ? jid->AsInt(0) : 0;
+                    RDHardpointList.AddTail(hpNode);
+
+                    const FFJson *jpyl = jg->FindIgnoreCase("pylons");
+                    if (jpyl && jpyl->IsArray())
+                    {
+                        for (size_t p = 0; p < jpyl->Size(); ++p)
+                        {
+                            const FFJson *jp = jpyl->At(p);
+                            if (!jp || !jp->IsObject())
+                                continue;
+                            RDPylonNode *pNode = new RDPylonNode;
+                            if (!pNode)
+                                continue;
+                            hpNode->pylonList.AddTail(pNode);
+                            const FFJson *jct = jp->FindIgnoreCase("pylonCT");
+                            if (jct)
+                                pNode->pylonCT = jct->AsInt(0);
+                            const FFJson *jmn = jp->FindIgnoreCase("smsName");
+                            if (jmn && jmn->IsString())
+                            {
+                                strncpy(pNode->mnemonic,
+                                        jmn->AsString().c_str(), 11);
+                                pNode->mnemonic[11] = '\0';
+                            }
+                            const FFJson *jpj =
+                                jp->FindIgnoreCase("pylonJettModes");
+                            if (jpj && jpj->IsArray())
+                            {
+                                pNode->flags &= ~(RDF_EMERGENCY_JETT_PYLON |
+                                                  RDF_SELECTIVE_JETT_PYLON);
+                                for (size_t k = 0; k < jpj->Size(); ++k)
+                                {
+                                    const std::string &m =
+                                        jpj->At(k)->AsString();
+                                    if (_stricmp(m.c_str(), "emergency") == 0)
+                                        pNode->flags |=
+                                            RDF_EMERGENCY_JETT_PYLON;
+                                    else if (_stricmp(m.c_str(), "selective") ==
+                                             0)
+                                        pNode->flags |=
+                                            RDF_SELECTIVE_JETT_PYLON;
+                                }
+                            }
+                            const FFJson *jrns = jp->FindIgnoreCase("racks");
+                            if (jrns && jrns->IsArray())
+                            {
+                                for (size_t k = 0; k < jrns->Size(); ++k)
+                                {
+                                    if (!jrns->At(k)->IsString())
+                                        continue;
+                                    RDRackNameNode *rnn = new RDRackNameNode;
+                                    strncpy(rnn->rackName,
+                                            jrns->At(k)->AsString().c_str(), 31);
+                                    rnn->rackName[31] = '\0';
+                                    pNode->rackNameList.AddTail(rnn);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+    }
 
     if ((fp = OpenCampFile("BMSRack", "dat", "rt")) == NULL)
     {
@@ -2399,6 +2713,122 @@ void RDLoadRackData(void)
     }
 
     fclose(fp);
+
+    if (g_bExportJson)
+    {
+        static const char *const kWClassNames[] = {
+            "aim",  "rocket", "bomb", "gun", "ecm",   "tank",
+            "agm",  "harm",   "sam",  "gbu", "camera"};
+        const int kNumWClasses =
+            static_cast<int>(sizeof(kWClassNames) / sizeof(kWClassNames[0]));
+
+        FFJson root = FFJson::Object();
+        root.Set("version", 1);
+
+        FFJson racks = FFJson::Array();
+        for (RDRackNode *r = (RDRackNode *)RDRackList.GetHead(); r;
+             r = (RDRackNode *)r->GetSucc())
+        {
+            FFJson jr = FFJson::Object();
+            jr.Set("name", r->rackName);
+            jr.Set("smsName", r->mnemonic);
+            jr.Set("rackCT", r->rackCT);
+            jr.Set("stations", r->stations);
+            jr.Set("any", r->any != 0);
+
+            FFJson rjm = FFJson::Array();
+            if (r->flags & RDF_EMERGENCY_JETT_RACK)
+                rjm.Push(FFJson("emergency"));
+            if (r->flags & RDF_SELECTIVE_JETT_RACK)
+                rjm.Push(FFJson("selective"));
+            jr.Set("rackJettModes", std::move(rjm));
+
+            FFJson wjm = FFJson::Array();
+            if (r->flags & RDF_EMERGENCY_JETT_WEAPON)
+                wjm.Push(FFJson("emergency"));
+            if (r->flags & RDF_SELECTIVE_JETT_WEAPON)
+                wjm.Push(FFJson("selective"));
+            jr.Set("weapJettModes", std::move(wjm));
+
+            FFJson swdArr = FFJson::Array();
+            for (int v : r->swd)
+                if (v != -1)
+                    swdArr.Push(FFJson(v));
+            if (!swdArr.Empty())
+                jr.Set("swd", std::move(swdArr));
+
+            FFJson widArr = FFJson::Array();
+            for (int v : r->wId)
+                if (v != -1)
+                    widArr.Push(FFJson(v));
+            if (!widArr.Empty())
+                jr.Set("wId", std::move(widArr));
+
+            FFJson wcArr = FFJson::Array();
+            for (int v : r->wClass)
+            {
+                if (v >= 0 && v < kNumWClasses)
+                    wcArr.Push(FFJson(kWClassNames[v]));
+            }
+            if (!wcArr.Empty())
+                jr.Set("wClass", std::move(wcArr));
+
+            FFJson loArr = FFJson::Array();
+            for (RDLoadOrderNode *lon =
+                     (RDLoadOrderNode *)r->loadOrder.GetHead();
+                 lon; lon = (RDLoadOrderNode *)lon->GetSucc())
+            {
+                FFJson ord = FFJson::Array();
+                for (int k = 0; k < lon->count; ++k)
+                    ord.Push(FFJson(lon->loadOrder[k]));
+                loArr.Push(std::move(ord));
+            }
+            if (!loArr.Empty())
+                jr.Set("loadOrders", std::move(loArr));
+
+            racks.Push(std::move(jr));
+        }
+        root.Set("racks", std::move(racks));
+
+        FFJson groups = FFJson::Array();
+        for (RDHardpointNode *hp = (RDHardpointNode *)RDHardpointList.GetHead();
+             hp; hp = (RDHardpointNode *)hp->GetSucc())
+        {
+            FFJson jg = FFJson::Object();
+            jg.Set("groupId", hp->groupId);
+            FFJson pylons = FFJson::Array();
+            for (RDPylonNode *p = (RDPylonNode *)hp->pylonList.GetHead(); p;
+                 p = (RDPylonNode *)p->GetSucc())
+            {
+                FFJson jp = FFJson::Object();
+                jp.Set("pylonCT", p->pylonCT);
+                jp.Set("smsName", p->mnemonic);
+
+                FFJson pjm = FFJson::Array();
+                if (p->flags & RDF_EMERGENCY_JETT_PYLON)
+                    pjm.Push(FFJson("emergency"));
+                if (p->flags & RDF_SELECTIVE_JETT_PYLON)
+                    pjm.Push(FFJson("selective"));
+                jp.Set("pylonJettModes", std::move(pjm));
+
+                FFJson rns = FFJson::Array();
+                for (RDRackNameNode *rnn =
+                         (RDRackNameNode *)p->rackNameList.GetHead();
+                     rnn; rnn = (RDRackNameNode *)rnn->GetSucc())
+                {
+                    rns.Push(FFJson(rnn->rackName));
+                }
+                jp.Set("racks", std::move(rns));
+                pylons.Push(std::move(jp));
+            }
+            jg.Set("pylons", std::move(pylons));
+            groups.Push(std::move(jg));
+        }
+        root.Set("groups", std::move(groups));
+
+        sprintf(buffer, "%s/%s", FalconObjectDataDir, "BMSRack.json");
+        FFJsonSaveFile(buffer, root, 2);
+    }
 }
 
 void RDUnloadRackData(void)

@@ -3786,8 +3786,118 @@ WayPoint EliminateExcessWaypoints (WayPoint w1, WayPoint w2, int who, int min, i
 
 */
 
+#include "ffjson.h"
+
+static FFJson SerializeMissionDataJson()
+{
+    FFJson root = FFJson::Object();
+    root.Set("version", 1);
+    FFJson arr = FFJson::Array();
+    for (int i = 0; i < static_cast<int>(sizeof(MissionData) / sizeof(MissionData[0])); ++i)
+    {
+        const MissionDataType *mp = &MissionData[i];
+        FFJson el = FFJson::Object();
+        el.Set("no", i);
+        el.Set("type", static_cast<int>(mp->type));
+        el.Set("target", static_cast<int>(mp->target));
+        el.Set("skill", static_cast<int>(mp->skill));
+        el.Set("missionProfile", static_cast<int>(mp->mission_profile));
+        el.Set("targetProfile", static_cast<int>(mp->target_profile));
+        el.Set("targetDesc", static_cast<int>(mp->target_desc));
+        el.Set("routeWp", static_cast<int>(mp->routewp));
+        el.Set("targetWp", static_cast<int>(mp->targetwp));
+        el.Set("minAlt", mp->minalt);
+        el.Set("maxAlt", mp->maxalt);
+        el.Set("missionAlt", mp->missionalt);
+        el.Set("separation", mp->separation);
+        el.Set("loiterTime", mp->loitertime);
+        el.Set("str", static_cast<int>(mp->str));
+        el.Set("minTime", static_cast<int>(mp->min_time));
+        el.Set("maxTime", static_cast<int>(mp->max_time));
+        el.Set("escortType", static_cast<int>(mp->escorttype));
+        el.Set("minDistance", static_cast<int>(mp->mindistance));
+        el.Set("caps", static_cast<int>(mp->caps));
+        char hexBuf[16];
+        sprintf(hexBuf, "0x%08x", static_cast<unsigned int>(mp->flags));
+        el.Set("flags", hexBuf);
+        arr.Push(std::move(el));
+    }
+    root.Set("missions", std::move(arr));
+    return root;
+}
+
 BOOL LoadMissionData()
 {
+    // Try mission.json first; fall back to mission.dat.
+    bool jsonExists = false;
+    {
+        FILE *jf = OpenCampFile("mission", "json", "rb");
+        if (jf != NULL)
+        {
+            jsonExists = true;
+            FFJson root;
+            bool ok = FFJsonLoadFilePtr(jf, root);
+            fclose(jf);
+            const FFJson *arr =
+                ok ? (root.IsArray() ? &root : root.FindIgnoreCase("missions")) :
+                     nullptr;
+            if (arr && arr->IsArray())
+            {
+                const int maxCount = static_cast<int>(sizeof(MissionData) /
+                                                      sizeof(MissionData[0]));
+                for (size_t i = 0; i < arr->Size(); ++i)
+                {
+                    const FFJson *el = arr->At(i);
+                    if (!el || !el->IsObject())
+                        continue;
+                    const FFJson *jno = el->FindIgnoreCase("no");
+                    int no = jno ? jno->AsInt(-1) : static_cast<int>(i);
+                    if (no < 0 || no >= maxCount)
+                        continue;
+                    MissionDataType *mp = &MissionData[no];
+                    auto getI = [&](const char *k, int cur) -> int
+                    {
+                        const FFJson *v = el->FindIgnoreCase(k);
+                        return (v && v->IsNumber()) ? v->AsInt(cur) : cur;
+                    };
+                    mp->type = (BYTE)getI("type", mp->type);
+                    mp->target = (BYTE)getI("target", mp->target);
+                    mp->skill = (BYTE)getI("skill", mp->skill);
+                    mp->mission_profile =
+                        (BYTE)getI("missionProfile", mp->mission_profile);
+                    mp->target_profile =
+                        (BYTE)getI("targetProfile", mp->target_profile);
+                    mp->target_desc = (BYTE)getI("targetDesc", mp->target_desc);
+                    mp->routewp = (BYTE)getI("routeWp", mp->routewp);
+                    mp->targetwp = (BYTE)getI("targetWp", mp->targetwp);
+                    mp->minalt = getI("minAlt", mp->minalt);
+                    mp->maxalt = getI("maxAlt", mp->maxalt);
+                    mp->missionalt = getI("missionAlt", mp->missionalt);
+                    mp->separation = getI("separation", mp->separation);
+                    mp->loitertime = getI("loiterTime", mp->loitertime);
+                    mp->str = (BYTE)getI("str", mp->str);
+                    mp->min_time = (BYTE)getI("minTime", mp->min_time);
+                    mp->max_time = (BYTE)getI("maxTime", mp->max_time);
+                    mp->escorttype = (BYTE)getI("escortType", mp->escorttype);
+                    mp->mindistance = (BYTE)getI("minDistance", mp->mindistance);
+                    mp->caps = (BYTE)getI("caps", mp->caps);
+                    const FFJson *jfl = el->FindIgnoreCase("flags");
+                    if (jfl && jfl->IsString())
+                    {
+                        unsigned int fl = 0;
+                        sscanf(jfl->AsString().c_str(), "%x", &fl);
+                        mp->flags = fl;
+                    }
+                    else if (jfl && jfl->IsNumber())
+                    {
+                        mp->flags = static_cast<DWORD>(jfl->AsInt64(mp->flags));
+                    }
+                }
+                return TRUE;
+            }
+        }
+    }
+
     FILE *fp = OpenCampFile("mission", "dat", "rt");
 
     if (fp == NULL)
@@ -3844,6 +3954,17 @@ BOOL LoadMissionData()
     }
 
     fclose(fp);
+
+    if (g_bExportJson && (!jsonExists || g_bForceExportJson))
+    {
+        FILE *outFp = OpenCampFile("mission", "json", "wb");
+        if (outFp != NULL)
+        {
+            FFJsonSaveFilePtr(outFp, SerializeMissionDataJson(), 2);
+            fclose(outFp);
+        }
+    }
+
     return TRUE;
 }
 

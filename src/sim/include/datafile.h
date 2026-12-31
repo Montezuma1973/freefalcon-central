@@ -46,4 +46,17 @@ class SimlibFileClass;
 extern bool ParseSimlibFile(void *dataPtr, const InputDataDesc *desc,
                             SimlibFileClass *inputFile);
 
+class FFJson;
+extern bool ParseJsonFields(void *dataPtr, const InputDataDesc *desc,
+                            const FFJson &obj);
+extern FFJson SerializeJsonFields(const void *dataPtr,
+                                  const InputDataDesc *desc);
+
+extern FFJson JsonFromFloatArray(const float *values, int count);
+extern bool JsonToFloatArray(const FFJson *arr, float *outValues,
+                             int expectedCount);
+extern FFJson JsonFromFloatGrid(const float *values, int rows, int cols);
+extern bool JsonToFloatGrid(const FFJson *grid, float *outValues, int rows,
+                            int cols);
+
 #endif

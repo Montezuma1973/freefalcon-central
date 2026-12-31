@@ -159,6 +159,18 @@ MenuManager::MenuManager(int width, int height)
 }
 
 
+#include "ffjson.h"
+
+static const char* MenuColorToName(ULONG color)
+{
+    for (int i = 0; i < MENU_TOTAL_COLORS; ++i)
+    {
+        if (gMenuColorTable[i].mValue == color)
+            return gMenuColorTable[i].mName;
+    }
+    return gMenuColorTable[MENU_WHITE].mName;
+}
+
 void MenuManager::ReadDataFile(char* pfileName)
 {
     FILE* pFile;
@@ -172,6 +184,214 @@ void MenuManager::ReadDataFile(char* pfileName)
     int menuNumber = -1;
     int pageNumber = -1;
     int itemNumber = -1;
+
+    // Try sibling menu.json first; fall back to menu.dat.
+    std::string jsonPath(pfileName ? pfileName : "");
+    {
+        size_t dot = jsonPath.find_last_of('.');
+        size_t slash = jsonPath.find_last_of("/\\");
+        if (dot != std::string::npos &&
+            (slash == std::string::npos || dot > slash))
+            jsonPath.resize(dot);
+        jsonPath += ".json";
+
+        FFJson root;
+        if (FFJsonLoadSimFile(jsonPath.c_str(), root) && root.IsObject())
+        {
+            const FFJson* jres = root.FindIgnoreCase("resolutions");
+            const FFJson* jmenus = root.FindIgnoreCase("menus");
+            const FFJson* jmax = root.FindIgnoreCase("maxTextLen");
+            if (jres && jres->IsArray() && jmenus && jmenus->IsArray())
+            {
+                mNumMenus = static_cast<int>(jmenus->Size());
+                mTotalRes = static_cast<int>(jres->Size());
+                mMaxTextLen = (jmax ? jmax->AsInt(64) : 64) + 1;
+                mResCount = 0;
+
+#ifdef USE_SH_POOLS
+                mpMenus = (MenuStruct*)MemAllocPtr(
+                    gCockMemPool, sizeof(MenuStruct) * mNumMenus, FALSE);
+                mpResDimensions = (ResStruct*)MemAllocPtr(
+                    gCockMemPool, sizeof(ResStruct) * mTotalRes, FALSE);
+#else
+                mpMenus = new MenuStruct[mNumMenus];
+                mpResDimensions = new ResStruct[mTotalRes];
+#endif
+
+                for (int r = 0; r < mTotalRes; ++r)
+                {
+                    const FFJson* jr = jres->At(static_cast<size_t>(r));
+                    mpResDimensions[r].xRes =
+                        (jr && jr->FindIgnoreCase("xRes")) ?
+                            jr->FindIgnoreCase("xRes")->AsInt(0) :
+                            0;
+                    mpResDimensions[r].yRes =
+                        (jr && jr->FindIgnoreCase("yRes")) ?
+                            jr->FindIgnoreCase("yRes")->AsInt(0) :
+                            0;
+                    mpResDimensions[r].mDimensions.top =
+                        (jr && jr->FindIgnoreCase("top")) ?
+                            jr->FindIgnoreCase("top")->AsInt(0) :
+                            0;
+                    mpResDimensions[r].mDimensions.left =
+                        (jr && jr->FindIgnoreCase("left")) ?
+                            jr->FindIgnoreCase("left")->AsInt(0) :
+                            0;
+                    mpResDimensions[r].mDimensions.bottom =
+                        (jr && jr->FindIgnoreCase("bottom")) ?
+                            jr->FindIgnoreCase("bottom")->AsInt(0) :
+                            0;
+                    mpResDimensions[r].mDimensions.right =
+                        (jr && jr->FindIgnoreCase("right")) ?
+                            jr->FindIgnoreCase("right")->AsInt(0) :
+                            0;
+                }
+
+                for (int m = 0; m < mNumMenus; ++m)
+                {
+                    const FFJson* jm = jmenus->At(static_cast<size_t>(m));
+                    MenuStruct* pMenu = &mpMenus[m];
+#ifdef USE_SH_POOLS
+                    pMenu->mpTitle = (char*)MemAllocPtr(
+                        gCockMemPool, sizeof(char) * mMaxTextLen, FALSE);
+#else
+                    pMenu->mpTitle = new char[mMaxTextLen];
+#endif
+                    const FFJson* jtitle = jm->FindIgnoreCase("title");
+                    strncpy(pMenu->mpTitle,
+                            jtitle ? jtitle->AsString().c_str() : "",
+                            mMaxTextLen - 1);
+                    pMenu->mpTitle[mMaxTextLen - 1] = '\0';
+
+                    const FFJson* jcond = jm->FindIgnoreCase("condition");
+                    pMenu->mCondition = jcond ? jcond->AsInt(0) : 0;
+
+                    pMenu->mWingExtent = 0;
+                    const FFJson* jext = jm->FindIgnoreCase("extent");
+                    if (jext && jext->IsString())
+                    {
+                        for (int e = 0; e < AiTotalExtent; ++e)
+                        {
+                            if (_stricmp(jext->AsString().c_str(),
+                                         gpAiExtentStr[e]) == 0)
+                                pMenu->mWingExtent = e;
+                        }
+                    }
+
+                    ULONG col = gMenuColorTable[MENU_WHITE].mValue;
+                    const FFJson* jcol = jm->FindIgnoreCase("color");
+                    if (jcol && jcol->IsString())
+                        FindMenuColorValue(
+                            const_cast<char*>(jcol->AsString().c_str()), &col);
+                    pMenu->mDrawColor = col;
+
+                    pMenu->mMsgId = 0;
+                    const FFJson* jmsg = jm->FindIgnoreCase("msgName");
+                    if (jmsg && jmsg->IsString())
+                    {
+                        for (int id = 0; id <= SimRoughPositionUpdateMsg; ++id)
+                        {
+                            if (_stricmp(jmsg->AsString().c_str(),
+                                         TheEventStrings[FalconMsgIdStr[id]]) ==
+                                0)
+                            {
+                                pMenu->mMsgId = id + (VU_LAST_EVENT + 1);
+                                break;
+                            }
+                        }
+                    }
+
+                    const FFJson* jpages = jm->FindIgnoreCase("pages");
+                    pMenu->mNumPages = (jpages && jpages->IsArray()) ?
+                                           static_cast<int>(jpages->Size()) :
+                                           0;
+#ifdef USE_SH_POOLS
+                    pMenu->mpPages = (PageStruct*)MemAllocPtr(
+                        gCockMemPool, sizeof(PageStruct) * pMenu->mNumPages,
+                        FALSE);
+#else
+                    pMenu->mpPages = new PageStruct[pMenu->mNumPages];
+#endif
+                    for (int p = 0; p < pMenu->mNumPages; ++p)
+                    {
+                        const FFJson* jp = jpages->At(static_cast<size_t>(p));
+                        PageStruct* pPage = &pMenu->mpPages[p];
+#ifdef USE_SH_POOLS
+                        pPage->mpTitle = (char*)MemAllocPtr(
+                            gCockMemPool, sizeof(char) * mMaxTextLen, FALSE);
+#else
+                        pPage->mpTitle = new char[mMaxTextLen];
+#endif
+                        const FFJson* jpt = jp->FindIgnoreCase("title");
+                        strncpy(pPage->mpTitle,
+                                jpt ? jpt->AsString().c_str() : "",
+                                mMaxTextLen - 1);
+                        pPage->mpTitle[mMaxTextLen - 1] = '\0';
+
+                        const FFJson* jpc = jp->FindIgnoreCase("condition");
+                        pPage->mCondition = jpc ? jpc->AsInt(0) : 0;
+
+                        ULONG pcol = gMenuColorTable[MENU_WHITE].mValue;
+                        const FFJson* jpcol = jp->FindIgnoreCase("color");
+                        if (jpcol && jpcol->IsString())
+                            FindMenuColorValue(
+                                const_cast<char*>(jpcol->AsString().c_str()),
+                                &pcol);
+                        pPage->mDrawColor = pcol;
+
+                        const FFJson* jitems = jp->FindIgnoreCase("items");
+                        pPage->mNumItems = (jitems && jitems->IsArray()) ?
+                                               static_cast<int>(jitems->Size()) :
+                                               0;
+#ifdef USE_SH_POOLS
+                        pPage->mpItems = (ItemStruct*)MemAllocPtr(
+                            gCockMemPool, sizeof(ItemStruct) * pPage->mNumItems,
+                            FALSE);
+#else
+                        pPage->mpItems = new ItemStruct[pPage->mNumItems];
+#endif
+                        for (int it = 0; it < pPage->mNumItems; ++it)
+                        {
+                            const FFJson* ji =
+                                jitems->At(static_cast<size_t>(it));
+                            ItemStruct* pItem = &pPage->mpItems[it];
+#ifdef USE_SH_POOLS
+                            pItem->mpText = (char*)MemAllocPtr(
+                                gCockMemPool, sizeof(char) * mMaxTextLen,
+                                FALSE);
+#else
+                            pItem->mpText = new char[mMaxTextLen];
+#endif
+                            const FFJson* jit = ji->FindIgnoreCase("text");
+                            strncpy(pItem->mpText,
+                                    jit ? jit->AsString().c_str() : "",
+                                    mMaxTextLen - 1);
+                            pItem->mpText[mMaxTextLen - 1] = '\0';
+
+                            const FFJson* jic = ji->FindIgnoreCase("condition");
+                            const FFJson* jip = ji->FindIgnoreCase("poll");
+                            const FFJson* jis = ji->FindIgnoreCase("spacing");
+                            const FFJson* jim = ji->FindIgnoreCase("message");
+                            pItem->mCondition = jic ? jic->AsInt(0) : 0;
+                            pItem->mPoll = jip ? jip->AsInt(0) : 0;
+                            pItem->mSpacing = jis ? jis->AsFloat(0.0f) : 0.0f;
+                            pItem->mMessage = jim ? jim->AsInt(0) : 0;
+
+                            ULONG icol = gMenuColorTable[MENU_WHITE].mValue;
+                            const FFJson* jicol = ji->FindIgnoreCase("color");
+                            if (jicol && jicol->IsString())
+                                FindMenuColorValue(
+                                    const_cast<char*>(
+                                        jicol->AsString().c_str()),
+                                    &icol);
+                            pItem->mNormColor = icol;
+                        }
+                    }
+                }
+                return;
+            }
+        }
+    }
 
     pFile = CP_OPEN(pfileName, "r");
     F4Assert(pFile);
@@ -221,6 +441,75 @@ void MenuManager::ReadDataFile(char* pfileName)
 
     CP_CLOSE(pFile);
     ShiAssert(mResCount == 0); // Bad data in the manager information line
+
+    if (g_bExportJson && mpMenus && mpResDimensions)
+    {
+        FFJson root = FFJson::Object();
+        root.Set("version", 1);
+        root.Set("maxTextLen", mMaxTextLen > 0 ? mMaxTextLen - 1 : 0);
+
+        FFJson resArr = FFJson::Array();
+        for (int r = 0; r < mTotalRes; ++r)
+        {
+            FFJson jr = FFJson::Object();
+            jr.Set("xRes", mpResDimensions[r].xRes);
+            jr.Set("yRes", mpResDimensions[r].yRes);
+            jr.Set("top", static_cast<int>(mpResDimensions[r].mDimensions.top));
+            jr.Set("left",
+                   static_cast<int>(mpResDimensions[r].mDimensions.left));
+            jr.Set("bottom",
+                   static_cast<int>(mpResDimensions[r].mDimensions.bottom));
+            jr.Set("right",
+                   static_cast<int>(mpResDimensions[r].mDimensions.right));
+            resArr.Push(std::move(jr));
+        }
+        root.Set("resolutions", std::move(resArr));
+
+        FFJson menuArr = FFJson::Array();
+        for (int m = 0; m < mNumMenus; ++m)
+        {
+            const MenuStruct& mn = mpMenus[m];
+            FFJson jm = FFJson::Object();
+            jm.Set("title", mn.mpTitle ? mn.mpTitle : "");
+            int rawMsgId = mn.mMsgId - (VU_LAST_EVENT + 1);
+            if (rawMsgId >= 0 && rawMsgId <= SimRoughPositionUpdateMsg)
+                jm.Set("msgName", TheEventStrings[FalconMsgIdStr[rawMsgId]]);
+            if (mn.mWingExtent >= 0 && mn.mWingExtent < AiTotalExtent)
+                jm.Set("extent", gpAiExtentStr[mn.mWingExtent]);
+            jm.Set("condition", mn.mCondition);
+            jm.Set("color", MenuColorToName(mn.mDrawColor));
+
+            FFJson pageArr = FFJson::Array();
+            for (int p = 0; p < mn.mNumPages; ++p)
+            {
+                const PageStruct& pg = mn.mpPages[p];
+                FFJson jp = FFJson::Object();
+                jp.Set("title", pg.mpTitle ? pg.mpTitle : "");
+                jp.Set("condition", pg.mCondition);
+                jp.Set("color", MenuColorToName(pg.mDrawColor));
+
+                FFJson itemArr = FFJson::Array();
+                for (int it = 0; it < pg.mNumItems; ++it)
+                {
+                    const ItemStruct& item = pg.mpItems[it];
+                    FFJson ji = FFJson::Object();
+                    ji.Set("condition", item.mCondition);
+                    ji.Set("poll", item.mPoll);
+                    ji.Set("color", MenuColorToName(item.mNormColor));
+                    ji.Set("spacing", FFJson(item.mSpacing));
+                    ji.Set("message", item.mMessage);
+                    ji.Set("text", item.mpText ? item.mpText : "");
+                    itemArr.Push(std::move(ji));
+                }
+                jp.Set("items", std::move(itemArr));
+                pageArr.Push(std::move(jp));
+            }
+            jm.Set("pages", std::move(pageArr));
+            menuArr.Push(std::move(jm));
+        }
+        root.Set("menus", std::move(menuArr));
+        FFJsonSaveSimFile(jsonPath.c_str(), root, 2);
+    }
 }
 
 

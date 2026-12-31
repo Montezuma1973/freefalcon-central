@@ -1567,7 +1567,10 @@ static TrailTypeEntry types[] = {
      7}, // 19 wing tip vortex
 };
 static const int nTypes = sizeof(types) / sizeof(types[0]);
+#include "ffjson.h"
+
 static const char TRAILFILE[] = "trail.dat";
+static const char TRAILFILE_JSON[] = "trail.json";
 extern FILE *OpenCampFile(char *filename, char *ext, char *mode);
 
 void LoadTrails()
@@ -1585,6 +1588,60 @@ void LoadTrails()
     TrailTypeEntry *tp;
     char path[_MAX_PATH];
     FILE *fp;
+
+    // Try trail.json first; fall back to trail.dat.
+    {
+        FFJson root;
+        bool loaded = false;
+        fp = OpenCampFile("trail", "json", "rb");
+        if (fp != NULL)
+        {
+            loaded = FFJsonLoadFilePtr(fp, root);
+            fclose(fp);
+        }
+        else
+        {
+            sprintf(path, "%s/%s", FalconObjectDataDir, TRAILFILE_JSON);
+            loaded = FFJsonLoadFile(path, root);
+        }
+        if (loaded)
+        {
+            const FFJson *arr = root.IsArray() ?
+                                    &root :
+                                    root.FindIgnoreCase("trails");
+            if (arr && arr->IsArray())
+            {
+                for (size_t i = 0; i < arr->Size(); ++i)
+                {
+                    const FFJson *el = arr->At(i);
+                    if (!el || !el->IsObject())
+                        continue;
+                    const FFJson *jid = el->FindIgnoreCase("id");
+                    ind = jid ? jid->AsInt(-1) : static_cast<int>(i);
+                    if (ind < 0 || ind >= nTypes)
+                        continue;
+                    tp = &types[ind];
+                    auto getF = [&](const char *k, float cur) -> float
+                    {
+                        const FFJson *v = el->FindIgnoreCase(k);
+                        return (v && v->IsNumber()) ? v->AsFloat(cur) : cur;
+                    };
+                    tp->initLight = getF("initLight", tp->initLight);
+                    tp->lightFade = getF("lightFade", tp->lightFade);
+                    tp->tileAmt = getF("tileAmt", tp->tileAmt);
+                    tp->radiusStart = getF("radiusStart", tp->radiusStart);
+                    tp->maxRadius = getF("maxRadius", tp->maxRadius);
+                    tp->expandRate = getF("expandRate", tp->expandRate);
+                    tp->disipation = getF("dissipation", tp->disipation);
+                    tp->r = getF("r", tp->r);
+                    tp->g = getF("g", tp->g);
+                    tp->b = getF("b", tp->b);
+                    tp->a = getF("a", tp->a);
+                }
+                return;
+            }
+        }
+    }
 
     fp = OpenCampFile("trail", "dat", "rt");
 
@@ -1625,6 +1682,33 @@ void LoadTrails()
     }
 
     fclose(fp);
+
+    if (g_bExportJson)
+    {
+        FFJson root = FFJson::Object();
+        root.Set("version", 1);
+        FFJson arr = FFJson::Array();
+        for (int i = 0; i < nTypes; ++i)
+        {
+            FFJson el = FFJson::Object();
+            el.Set("id", i);
+            el.Set("initLight", FFJson(types[i].initLight));
+            el.Set("lightFade", FFJson(types[i].lightFade));
+            el.Set("tileAmt", FFJson(types[i].tileAmt));
+            el.Set("radiusStart", FFJson(types[i].radiusStart));
+            el.Set("maxRadius", FFJson(types[i].maxRadius));
+            el.Set("expandRate", FFJson(types[i].expandRate));
+            el.Set("dissipation", FFJson(types[i].disipation));
+            el.Set("r", FFJson(types[i].r));
+            el.Set("g", FFJson(types[i].g));
+            el.Set("b", FFJson(types[i].b));
+            el.Set("a", FFJson(types[i].a));
+            arr.Push(std::move(el));
+        }
+        root.Set("trails", std::move(arr));
+        sprintf(path, "%s/%s", FalconObjectDataDir, TRAILFILE_JSON);
+        FFJsonSaveFile(path, root, 2);
+    }
 }
 
 

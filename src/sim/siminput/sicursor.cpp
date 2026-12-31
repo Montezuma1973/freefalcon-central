@@ -205,40 +205,134 @@ bool UpdateWindowsCursorCopy()
 #endif // _WIN32
 
 
+#include "ffjson.h"
+#include <string>
+#include <vector>
+
 BOOL CreateSimCursors()
 {
-    SI_HANDLE* pCursorFile;
+    SI_HANDLE* pCursorFile = NULL;
     char pFileName[MAX_PATH] = "";
     char pFilePath[MAX_PATH] = "";
     BOOL Result = TRUE;
     int i;
 
-    sprintf(pFilePath, "%s%s%s", FalconDataDirectory, SIM_CURSOR_DIR,
-            SIM_CURSOR_FILE);
-    pCursorFile = SI_OPEN(pFilePath, "r");
-
-    if (pCursorFile == NULL)
+    struct CursorDef
     {
-        return (FALSE);
+        UInt16 width;
+        UInt16 height;
+        UInt16 xHotspot;
+        UInt16 yHotspot;
+        std::string file;
+    };
+    std::vector<CursorDef> defs;
+    bool loadedJson = false;
+
+    // Try 6_cursor.json first; fall back to 6_cursor.dat.
+    {
+        char jsonPath[MAX_PATH];
+        sprintf(jsonPath, "%s%s6_cursor.json", FalconDataDirectory,
+                SIM_CURSOR_DIR);
+        FFJson root;
+        if (FFJsonLoadFile(jsonPath, root))
+        {
+            const FFJson* arr = root.IsArray() ?
+                                    &root :
+                                    root.FindIgnoreCase("cursors");
+            if (arr && arr->IsArray() && !arr->Empty())
+            {
+                defs.reserve(arr->Size());
+                for (size_t k = 0; k < arr->Size(); ++k)
+                {
+                    const FFJson* c = arr->At(k);
+                    if (!c || !c->IsObject())
+                        continue;
+                    CursorDef d{};
+                    const FFJson* jw = c->FindIgnoreCase("width");
+                    const FFJson* jh = c->FindIgnoreCase("height");
+                    const FFJson* jx = c->FindIgnoreCase("xHotspot");
+                    const FFJson* jy = c->FindIgnoreCase("yHotspot");
+                    const FFJson* jf = c->FindIgnoreCase("file");
+                    d.width = static_cast<UInt16>(jw ? jw->AsInt(0) : 0);
+                    d.height = static_cast<UInt16>(jh ? jh->AsInt(0) : 0);
+                    d.xHotspot = static_cast<UInt16>(jx ? jx->AsInt(0) : 0);
+                    d.yHotspot = static_cast<UInt16>(jy ? jy->AsInt(0) : 0);
+                    d.file = jf ? jf->AsString() : "";
+                    defs.push_back(std::move(d));
+                }
+                if (!defs.empty())
+                    loadedJson = true;
+            }
+        }
     }
 
-    if (fscanf(pCursorFile, "%d", &gTotalCursors) not_eq 1)
+    if (!loadedJson)
     {
-        return (FALSE);
+        sprintf(pFilePath, "%s%s%s", FalconDataDirectory, SIM_CURSOR_DIR,
+                SIM_CURSOR_FILE);
+        pCursorFile = SI_OPEN(pFilePath, "r");
+
+        if (pCursorFile == NULL)
+            return (FALSE);
+
+        int count = 0;
+        if (fscanf(pCursorFile, "%d", &count) not_eq 1)
+        {
+            SI_CLOSE(pCursorFile);
+            return (FALSE);
+        }
+
+        defs.reserve(count > 0 ? count : 0);
+        for (i = 0; i < count; i++)
+        {
+            CursorDef d{};
+            if (fscanf(pCursorFile, "\t%hu %hu %hu %hu %s\n", &d.width,
+                       &d.height, &d.xHotspot, &d.yHotspot,
+                       pFileName) not_eq NUM_FIELDS)
+            {
+                SI_CLOSE(pCursorFile);
+                return (FALSE);
+            }
+            d.file = pFileName;
+            defs.push_back(std::move(d));
+        }
+        SI_CLOSE(pCursorFile);
+        pCursorFile = NULL;
+
+        if (g_bExportJson && !defs.empty())
+        {
+            FFJson root = FFJson::Object();
+            root.Set("version", 1);
+            FFJson arr = FFJson::Array();
+            for (const auto& d : defs)
+            {
+                FFJson c = FFJson::Object();
+                c.Set("width", static_cast<int>(d.width));
+                c.Set("height", static_cast<int>(d.height));
+                c.Set("xHotspot", static_cast<int>(d.xHotspot));
+                c.Set("yHotspot", static_cast<int>(d.yHotspot));
+                c.Set("file", d.file);
+                arr.Push(std::move(c));
+            }
+            root.Set("cursors", std::move(arr));
+            char jsonPath[MAX_PATH];
+            sprintf(jsonPath, "%s%s6_cursor.json", FalconDataDirectory,
+                    SIM_CURSOR_DIR);
+            FFJsonSaveFile(jsonPath, root, 2);
+        }
     }
 
+    gTotalCursors = static_cast<int>(defs.size());
     gpSimCursors = new SimCursor[gTotalCursors];
 
     for (i = 0; i < gTotalCursors; i++)
     {
-        // Note, the %hu is to read in unsigned shorts instead of unsigned ints
-        if (fscanf(pCursorFile, "\t%hu %hu %hu %hu %s\n",
-                   &gpSimCursors[i].Width, &gpSimCursors[i].Height,
-                   &gpSimCursors[i].xHotspot, &gpSimCursors[i].yHotspot,
-                   pFileName) not_eq NUM_FIELDS)
-        {
-            return (FALSE);
-        }
+        gpSimCursors[i].Width = defs[i].width;
+        gpSimCursors[i].Height = defs[i].height;
+        gpSimCursors[i].xHotspot = defs[i].xHotspot;
+        gpSimCursors[i].yHotspot = defs[i].yHotspot;
+        strncpy(pFileName, defs[i].file.c_str(), sizeof(pFileName) - 1);
+        pFileName[sizeof(pFileName) - 1] = '\0';
 
         gpSimCursors[i].CursorBuffer = new ImageBuffer;
 
@@ -406,7 +500,8 @@ BOOL CreateSimCursors()
     }
 
 
-    SI_CLOSE(pCursorFile);
+    if (pCursorFile)
+        SI_CLOSE(pCursorFile);
 
     return (Result);
 }

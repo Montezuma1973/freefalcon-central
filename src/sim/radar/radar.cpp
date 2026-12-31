@@ -546,8 +546,27 @@ void RadarClass::SendTrackMsg(SimObjectType* tgtptr, unsigned int trackType,
 
 // read in the .dat file
 
+#include "ffjson.h"
+#include <string>
+#include <vector>
+
 static const char RADAR_DIR[] = "sim/radar";
 static const char RADAR_DATASET[] = "radtypes.lst";
+static const char RADAR_DATASET_JSON[] = "radtypes.json";
+
+static std::string TrimRadarLine(const char* s)
+{
+    if (!s)
+        return std::string();
+    const char* start = s;
+    while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n')
+        ++start;
+    const char* end = start + strlen(start);
+    while (end > start && (end[-1] == ' ' || end[-1] == '\t' ||
+                           end[-1] == '\r' || end[-1] == '\n'))
+        --end;
+    return std::string(start, static_cast<size_t>(end - start));
+}
 
 
 #define OFFSET(x) offsetof(RadarDataSet, x)
@@ -628,34 +647,114 @@ void ReadAllRadarData(void)
     SimlibFileName buffer;
     SimlibFileName fileName;
     SimlibFileName fName;
+    std::vector<std::string> radNames;
+    bool listLoadedFromJson = false;
 
-    sprintf(fileName, "%s/%s", RADAR_DIR, RADAR_DATASET);
-    rclist = SimlibFileClass::Open(fileName, SIMLIB_READ);
+    // 1. Try radtypes.json first; fall back to radtypes.lst.
+    {
+        sprintf(fileName, "%s/%s", RADAR_DIR, RADAR_DATASET_JSON);
+        FFJson listJson;
+        if (FFJsonLoadSimFile(fileName, listJson))
+        {
+            const FFJson* arr = nullptr;
+            if (listJson.IsArray())
+                arr = &listJson;
+            else if (listJson.IsObject())
+                arr = listJson.FindIgnoreCase("radars");
 
-    if (rclist == NULL)
-        return;
+            if (arr && arr->IsArray() && !arr->Empty())
+            {
+                radNames.reserve(arr->Size());
+                for (size_t k = 0; k < arr->Size(); ++k)
+                {
+                    const FFJson* item = arr->At(k);
+                    if (item && item->IsString())
+                        radNames.push_back(
+                            TrimRadarLine(item->AsString().c_str()));
+                }
+                if (!radNames.empty())
+                    listLoadedFromJson = true;
+            }
+        }
+    }
 
-    NumRadarDatFileTable = atoi(rclist->GetNext());
+    if (!listLoadedFromJson)
+    {
+        sprintf(fileName, "%s/%s", RADAR_DIR, RADAR_DATASET);
+        rclist = SimlibFileClass::Open(fileName, SIMLIB_READ);
 
+        if (rclist == NULL)
+            return;
+
+        int count = atoi(rclist->GetNext());
+        radNames.reserve(count > 0 ? count : 0);
+        for (i = 0; i < count; i++)
+        {
+            rclist->ReadLine(buffer, 80);
+            radNames.push_back(TrimRadarLine(buffer));
+        }
+        rclist->Close();
+        delete rclist;
+
+        if (g_bExportJson && !radNames.empty())
+        {
+            FFJson listRoot = FFJson::Object();
+            listRoot.Set("version", 1);
+            FFJson arr = FFJson::Array();
+            for (const auto& nm : radNames)
+                arr.Push(FFJson(nm));
+            listRoot.Set("radars", std::move(arr));
+            sprintf(fileName, "%s/%s", RADAR_DIR, RADAR_DATASET_JSON);
+            FFJsonSaveSimFile(fileName, listRoot, 2);
+        }
+    }
+
+    NumRadarDatFileTable = static_cast<short>(radNames.size());
     radarDatFileTable = new RadarDataSet[NumRadarDatFileTable];
 
     for (i = 0; i < NumRadarDatFileTable; i++)
     {
-        rclist->ReadLine(buffer, 80);
+        const std::string& radName = radNames[i];
+        bool loadedJson = false;
 
-        /*-----------------*/
-        /* open input file */
-        /*-----------------*/
-        sprintf(fName, "%s/%s.dat", RADAR_DIR, buffer);
-        inputFile = SimlibFileClass::Open(fName, SIMLIB_READ);
+        {
+            sprintf(fName, "%s/%s.json", RADAR_DIR, radName.c_str());
+            FFJson radJson;
+            if (FFJsonLoadSimFile(fName, radJson) && radJson.IsObject())
+            {
+                const FFJson* params = radJson.FindIgnoreCase("radar");
+                ParseJsonFields(&radarDatFileTable[i], radarDataDesc,
+                                (params && params->IsObject()) ? *params :
+                                                                 radJson);
+                loadedJson = true;
+            }
+        }
 
-        F4Assert(inputFile);
-        ReadDataArray(&radarDatFileTable[i], inputFile, radarDataDesc);
-        inputFile->Close();
-        delete inputFile;
-        inputFile = NULL;
+        if (!loadedJson)
+        {
+            Initialise(&radarDatFileTable[i], radarDataDesc);
+            sprintf(fName, "%s/%s.dat", RADAR_DIR, radName.c_str());
+            inputFile = SimlibFileClass::Open(fName, SIMLIB_READ);
+
+            F4Assert(inputFile);
+            if (inputFile)
+            {
+                ReadDataArray(&radarDatFileTable[i], inputFile, radarDataDesc);
+                inputFile->Close();
+                delete inputFile;
+                inputFile = NULL;
+
+                if (g_bExportJson)
+                {
+                    FFJson root = FFJson::Object();
+                    root.Set("version", 1);
+                    root.Set("name", radName);
+                    root.Set("radar", SerializeJsonFields(&radarDatFileTable[i],
+                                                          radarDataDesc));
+                    sprintf(fName, "%s/%s.json", RADAR_DIR, radName.c_str());
+                    FFJsonSaveSimFile(fName, root, 2);
+                }
+            }
+        }
     }
-
-    rclist->Close();
-    delete rclist;
 }

@@ -111,6 +111,25 @@ For diagnosing a problem with any of the above:
                                        # the flight planner decided to
                                        # FFDebug.log, next to the exe
 
+JSON DATA FILES (AUTO-MIGRATION)
+--------------------------------
+This build loads JSON (.json) versions of FreeFalcon's legacy .dat/.lst/.fil
+data files by default (aircraft flight models, missiles, bombs, radars,
+vehicle definitions, AI maneuvers/formations, weapon racks, trails, TACAN
+stations, campaign mission rules, voice ranges, star catalog, 3D cockpit
+layout/buttons, radio menu, cockpit resolution/cursors, viewer, and joystick
+calibration).
+
+- If a .json file already exists in your FreeFalcon folder, it is used
+  directly and never overwritten.
+- If a .json file does not exist yet, FFViper loads the legacy .dat file and
+  automatically generates the sibling .json file on disk so subsequent runs
+  use JSON directly.
+- Command-line flags:
+    -noexportjson   Disable automatic generation of missing .json files.
+    -exportjson     Force re-exporting .json files (overwriting existing ones)
+                    when falling back to legacy .dat files.
+
 
 KNOWN REMAINING ISSUES
 ----------------------

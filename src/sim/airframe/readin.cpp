@@ -33,9 +33,13 @@
 #include "limiters.h"
 #include "datafile.h"
 #include "aircrft.h"
+#include "ffjson.h"
+#include <string>
+#include <vector>
 
 #define AIRFRAME_DIR "sim/acdata"
 #define AIRFRAME_DATASET "actypes.lst"
+#define AIRFRAME_DATASET_JSON "actypes.json"
 
 #ifdef USE_SH_POOLS
 MEM_POOL AirframeDataPool;
@@ -379,6 +383,31 @@ void AirframeClass::FcsRead(int idx)
 /*  23-Jan-95 LR                  Initial Write                     */
 /*                                                                  */
 /********************************************************************/
+static float *AllocReadInFloats(int count)
+{
+    if (count <= 0)
+        return NULL;
+#ifdef USE_SH_POOLS
+    return (float *)MemAllocPtr(gReadInMemPool, sizeof(float) * count, 0);
+#else
+    return new float[count];
+#endif
+}
+
+static std::string TrimLineWhitespace(const char *s)
+{
+    if (!s)
+        return std::string();
+    const char *start = s;
+    while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n')
+        ++start;
+    const char *end = start + strlen(start);
+    while (end > start && (end[-1] == ' ' || end[-1] == '\t' ||
+                           end[-1] == '\r' || end[-1] == '\n'))
+        --end;
+    return std::string(start, static_cast<size_t>(end - start));
+}
+
 void ReadAllAirframeData(void)
 {
     int i;
@@ -387,16 +416,69 @@ void ReadAllAirframeData(void)
     SimlibFileName buffer;
     SimlibFileName fileName;
     SimlibFileName fName;
+    std::vector<std::string> acNames;
+    bool listLoadedFromJson = false;
 
     // Allocate pools
     AirframeDataInitializeStorage();
 
-    /*-----------------*/
-    /* open input file */
-    /*-----------------*/
-    sprintf(fileName, "%s/%s\0", AIRFRAME_DIR, AIRFRAME_DATASET);
-    aclist = SimlibFileClass::Open(fileName, SIMLIB_READ);
-    num_sets = atoi(aclist->GetNext());
+    // 1. Try actypes.json first; fall back to legacy actypes.lst.
+    {
+        sprintf(fileName, "%s/%s", AIRFRAME_DIR, AIRFRAME_DATASET_JSON);
+        FFJson listJson;
+        if (FFJsonLoadSimFile(fileName, listJson))
+        {
+            const FFJson *arr = nullptr;
+            if (listJson.IsArray())
+                arr = &listJson;
+            else if (listJson.IsObject())
+                arr = listJson.FindIgnoreCase("aircraft");
+
+            if (arr && arr->IsArray() && !arr->Empty())
+            {
+                acNames.reserve(arr->Size());
+                for (size_t k = 0; k < arr->Size(); ++k)
+                {
+                    const FFJson *item = arr->At(k);
+                    if (item && item->IsString())
+                        acNames.push_back(
+                            TrimLineWhitespace(item->AsString().c_str()));
+                }
+                if (!acNames.empty())
+                    listLoadedFromJson = true;
+            }
+        }
+    }
+
+    if (!listLoadedFromJson)
+    {
+        sprintf(fileName, "%s/%s\0", AIRFRAME_DIR, AIRFRAME_DATASET);
+        aclist = SimlibFileClass::Open(fileName, SIMLIB_READ);
+        int count = atoi(aclist->GetNext());
+        acNames.reserve(count > 0 ? count : 0);
+        for (i = 0; i < count; i++)
+        {
+            aclist->ReadLine(buffer, 80);
+            acNames.push_back(TrimLineWhitespace(buffer));
+        }
+        aclist->Close();
+        delete aclist;
+        aclist = NULL;
+
+        if (g_bExportJson && !acNames.empty())
+        {
+            FFJson listRoot = FFJson::Object();
+            listRoot.Set("version", 1);
+            FFJson arr = FFJson::Array();
+            for (const auto &nm : acNames)
+                arr.Push(FFJson(nm));
+            listRoot.Set("aircraft", std::move(arr));
+            sprintf(fileName, "%s/%s", AIRFRAME_DIR, AIRFRAME_DATASET_JSON);
+            FFJsonSaveSimFile(fileName, listRoot, 2);
+        }
+    }
+
+    num_sets = static_cast<int>(acNames.size());
 
     /*
     #ifdef USE_SH_POOLS
@@ -418,30 +500,58 @@ void ReadAllAirframeData(void)
     /*--------------------------*/
     for (i = 0; i < num_sets; i++)
     {
-        aclist->ReadLine(buffer, 80);
+        const std::string &acName = acNames[i];
+        bool loadedJson = false;
 
-        /*-----------------*/
-        /* open input file */
-        /*-----------------*/
-        sprintf(fName, "%s/%s.dat", AIRFRAME_DIR, buffer);
-        inputFile = SimlibFileClass::Open(fName, SIMLIB_READ);
+        // Try JSON flight model first (<name>.json).
+        {
+            sprintf(fName, "%s/%s.json", AIRFRAME_DIR, acName.c_str());
+            FFJson acJson;
+            std::string jsonErr;
+            if (FFJsonLoadSimFile(fName, acJson, &jsonErr))
+            {
+                if (ReadAirframeDatasetJson(acJson, aeroDataset[i], gLimiterMgr,
+                                            i))
+                {
+                    loadedJson = true;
+                }
+                else
+                {
+                    MonoPrint("Invalid aircraft JSON %s; falling back to .dat\n",
+                              fName);
+                }
+            }
+        }
 
-        F4Assert(inputFile);
-        ReadData(aeroDataset[i].inputData, inputFile);
-        aeroDataset[i].aeroData = AirframeAeroRead(inputFile);
-        aeroDataset[i].engineData = AirframeEngineRead(inputFile);
-        aeroDataset[i].fcsData = AirframeFcsRead(inputFile);
-        gLimiterMgr->ReadLimiters(inputFile, i);
-        aeroDataset[i].auxaeroData =
-            AirframeAuxAeroRead(inputFile); // JB 010714
-        inputFile->Close();
-        delete inputFile;
-        inputFile = NULL;
+        if (!loadedJson)
+        {
+            /*-----------------*/
+            /* open input file */
+            /*-----------------*/
+            sprintf(fName, "%s/%s.dat", AIRFRAME_DIR, acName.c_str());
+            inputFile = SimlibFileClass::Open(fName, SIMLIB_READ);
+
+            F4Assert(inputFile);
+            ReadData(aeroDataset[i].inputData, inputFile);
+            aeroDataset[i].aeroData = AirframeAeroRead(inputFile);
+            aeroDataset[i].engineData = AirframeEngineRead(inputFile);
+            aeroDataset[i].fcsData = AirframeFcsRead(inputFile);
+            gLimiterMgr->ReadLimiters(inputFile, i);
+            aeroDataset[i].auxaeroData =
+                AirframeAuxAeroRead(inputFile); // JB 010714
+            inputFile->Close();
+            delete inputFile;
+            inputFile = NULL;
+
+            if (g_bExportJson)
+            {
+                FFJson exported = SerializeAirframeDatasetJson(
+                    acName.c_str(), aeroDataset[i], gLimiterMgr, i);
+                sprintf(fName, "%s/%s.json", AIRFRAME_DIR, acName.c_str());
+                FFJsonSaveSimFile(fName, exported, 2);
+            }
+        }
     }
-
-    aclist->Close();
-    delete aclist;
-    aclist = NULL;
 }
 
 void FreeAllAirframeData(void)
@@ -1766,4 +1876,473 @@ RollData *AirframeFcsRead(SimlibFileClass *inputFile)
     }
 
     return (rollCmd);
+}
+
+/********************************************************************/
+/* JSON Flight Model Loader & Serializer                            */
+/********************************************************************/
+static bool ReadInputDataJson(float *inputData, const FFJson &obj)
+{
+    if (!inputData || !obj.IsObject())
+        return false;
+
+    memset(inputData, 0, sizeof(float) * AeroDataSet::NumInputParams);
+
+    auto getFloat = [&](const char *key, float defVal = 0.0f) -> float
+    {
+        const FFJson *v = obj.FindIgnoreCase(key);
+        return (v && v->IsNumber()) ? v->AsFloat(defVal) : defVal;
+    };
+
+    inputData[AeroDataSet::EmptyWeight] = getFloat("emptyWeight");
+    inputData[AeroDataSet::Area] = getFloat("area");
+    inputData[AeroDataSet::InternalFuel] = getFloat("internalFuel");
+    inputData[AeroDataSet::AOAMax] = getFloat("aoaMax");
+    inputData[AeroDataSet::AOAMin] = getFloat("aoaMin");
+    inputData[AeroDataSet::BetaMax] = getFloat("betaMax");
+    inputData[AeroDataSet::BetaMin] = getFloat("betaMin");
+    inputData[AeroDataSet::MaxGs] = getFloat("maxGs");
+    inputData[AeroDataSet::MaxRoll] = getFloat("maxRollDeg") * DTR;
+    inputData[AeroDataSet::MinVcas] = getFloat("minVcas");
+    inputData[AeroDataSet::MaxVcas] = getFloat("maxVcas");
+    inputData[AeroDataSet::CornerVcas] = getFloat("cornerVcas");
+    inputData[AeroDataSet::ThetaMax] = getFloat("thetaMaxDeg") * DTR;
+
+    const FFJson *gearArr = obj.FindIgnoreCase("gear");
+    if (gearArr && gearArr->IsArray())
+    {
+        int nGear = static_cast<int>(gearArr->Size());
+        if (nGear > 8)
+            nGear = 8;
+        inputData[AeroDataSet::NumGear] = static_cast<float>(nGear);
+        for (int i = 0; i < nGear; ++i)
+        {
+            const FFJson *g = gearArr->At(static_cast<size_t>(i));
+            if (g && g->IsObject())
+            {
+                const FFJson *jx = g->FindIgnoreCase("x");
+                const FFJson *jy = g->FindIgnoreCase("y");
+                const FFJson *jz = g->FindIgnoreCase("z");
+                const FFJson *jr = g->FindIgnoreCase("range");
+                inputData[AeroDataSet::NosGearX + i * 4] =
+                    jx ? jx->AsFloat() : 0.0f;
+                inputData[AeroDataSet::NosGearY + i * 4] =
+                    jy ? jy->AsFloat() : 0.0f;
+                inputData[AeroDataSet::NosGearZ + i * 4] =
+                    jz ? jz->AsFloat() : 0.0f;
+                inputData[AeroDataSet::NosGearRng + i * 4] =
+                    jr ? jr->AsFloat() : 0.0f;
+            }
+            else if (g && g->IsArray() && g->Size() >= 4)
+            {
+                inputData[AeroDataSet::NosGearX + i * 4] = g->At(0)->AsFloat();
+                inputData[AeroDataSet::NosGearY + i * 4] = g->At(1)->AsFloat();
+                inputData[AeroDataSet::NosGearZ + i * 4] = g->At(2)->AsFloat();
+                inputData[AeroDataSet::NosGearRng + i * 4] = g->At(3)->AsFloat();
+            }
+        }
+    }
+
+    inputData[AeroDataSet::CGLoc] = getFloat("cgLoc");
+    inputData[AeroDataSet::Length] = getFloat("length");
+    inputData[AeroDataSet::Span] = getFloat("span");
+    inputData[AeroDataSet::FusRadius] = getFloat("fusRadius");
+    inputData[AeroDataSet::TailHt] = getFloat("tailHt");
+    return true;
+}
+
+static FFJson SerializeInputDataJson(const float *inputData)
+{
+    FFJson obj = FFJson::Object();
+    if (!inputData)
+        return obj;
+
+    obj.Set("emptyWeight", FFJson(inputData[AeroDataSet::EmptyWeight]));
+    obj.Set("area", FFJson(inputData[AeroDataSet::Area]));
+    obj.Set("internalFuel", FFJson(inputData[AeroDataSet::InternalFuel]));
+    obj.Set("aoaMax", FFJson(inputData[AeroDataSet::AOAMax]));
+    obj.Set("aoaMin", FFJson(inputData[AeroDataSet::AOAMin]));
+    obj.Set("betaMax", FFJson(inputData[AeroDataSet::BetaMax]));
+    obj.Set("betaMin", FFJson(inputData[AeroDataSet::BetaMin]));
+    obj.Set("maxGs", FFJson(inputData[AeroDataSet::MaxGs]));
+    obj.Set("maxRollDeg", FFJson(inputData[AeroDataSet::MaxRoll] * RTD));
+    obj.Set("minVcas", FFJson(inputData[AeroDataSet::MinVcas]));
+    obj.Set("maxVcas", FFJson(inputData[AeroDataSet::MaxVcas]));
+    obj.Set("cornerVcas", FFJson(inputData[AeroDataSet::CornerVcas]));
+    obj.Set("thetaMaxDeg", FFJson(inputData[AeroDataSet::ThetaMax] * RTD));
+    obj.Set("cgLoc", FFJson(inputData[AeroDataSet::CGLoc]));
+    obj.Set("length", FFJson(inputData[AeroDataSet::Length]));
+    obj.Set("span", FFJson(inputData[AeroDataSet::Span]));
+    obj.Set("fusRadius", FFJson(inputData[AeroDataSet::FusRadius]));
+    obj.Set("tailHt", FFJson(inputData[AeroDataSet::TailHt]));
+
+    int nGear = FloatToInt32(inputData[AeroDataSet::NumGear]);
+    if (nGear < 0)
+        nGear = 0;
+    if (nGear > 8)
+        nGear = 8;
+    FFJson gearArr = FFJson::Array();
+    for (int i = 0; i < nGear; ++i)
+    {
+        FFJson g = FFJson::Object();
+        g.Set("x", FFJson(inputData[AeroDataSet::NosGearX + i * 4]));
+        g.Set("y", FFJson(inputData[AeroDataSet::NosGearY + i * 4]));
+        g.Set("z", FFJson(inputData[AeroDataSet::NosGearZ + i * 4]));
+        g.Set("range", FFJson(inputData[AeroDataSet::NosGearRng + i * 4]));
+        gearArr.Push(std::move(g));
+    }
+    obj.Set("gear", std::move(gearArr));
+    return obj;
+}
+
+static AeroData *AirframeAeroReadJson(const FFJson &obj)
+{
+    if (!obj.IsObject())
+        return NULL;
+
+    const FFJson *jmach = obj.FindIgnoreCase("mach");
+    const FFJson *jalpha = obj.FindIgnoreCase("alpha");
+    const FFJson *jcl = obj.FindIgnoreCase("cl");
+    const FFJson *jcd = obj.FindIgnoreCase("cd");
+    const FFJson *jcy = obj.FindIgnoreCase("cy");
+
+    if (!jmach || !jalpha || !jmach->IsArray() || !jalpha->IsArray() ||
+        jmach->Empty() || jalpha->Empty())
+        return NULL;
+
+    int numMach = static_cast<int>(jmach->Size());
+    int numAlpha = static_cast<int>(jalpha->Size());
+
+    AeroData *aeroData = new AeroData;
+    aeroData->numMach = numMach;
+    aeroData->numAlpha = numAlpha;
+    aeroData->mach = AllocReadInFloats(numMach);
+    aeroData->alpha = AllocReadInFloats(numAlpha);
+    aeroData->clift = AllocReadInFloats(numMach * numAlpha);
+    aeroData->cdrag = AllocReadInFloats(numMach * numAlpha);
+    aeroData->cy = AllocReadInFloats(numMach * numAlpha);
+
+    const FFJson *jclF = obj.FindIgnoreCase("clFactor");
+    const FFJson *jcdF = obj.FindIgnoreCase("cdFactor");
+    const FFJson *jcdScale = obj.FindIgnoreCase("cdScale");
+    const FFJson *jcyF = obj.FindIgnoreCase("cyFactor");
+    aeroData->clFactor = jclF ? jclF->AsFloat(1.0f) : 1.0f;
+    aeroData->cdFactor = jcdF ? jcdF->AsFloat(1.0f) : 1.0f;
+    aeroData->cyFactor = jcyF ? jcyF->AsFloat(1.0f) : 1.0f;
+    float cdScale = jcdScale ? jcdScale->AsFloat(1.5f) : 1.5f;
+
+    if (!JsonToFloatArray(jmach, aeroData->mach, numMach) ||
+        !JsonToFloatArray(jalpha, aeroData->alpha, numAlpha) ||
+        !JsonToFloatGrid(jcl, aeroData->clift, numMach, numAlpha) ||
+        !JsonToFloatGrid(jcd, aeroData->cdrag, numMach, numAlpha) ||
+        !JsonToFloatGrid(jcy, aeroData->cy, numMach, numAlpha))
+    {
+        delete aeroData;
+        return NULL;
+    }
+
+    if (cdScale != 1.0f)
+    {
+        int total = numMach * numAlpha;
+        for (int k = 0; k < total; ++k)
+            aeroData->cdrag[k] *= cdScale;
+    }
+
+    return aeroData;
+}
+
+static FFJson SerializeAeroDataJson(const AeroData *aeroData)
+{
+    FFJson obj = FFJson::Object();
+    if (!aeroData)
+        return obj;
+
+    obj.Set("mach", JsonFromFloatArray(aeroData->mach, aeroData->numMach));
+    obj.Set("alpha", JsonFromFloatArray(aeroData->alpha, aeroData->numAlpha));
+    obj.Set("clFactor", FFJson(aeroData->clFactor));
+    obj.Set("cl", JsonFromFloatGrid(aeroData->clift, aeroData->numMach,
+                                    aeroData->numAlpha));
+    obj.Set("cdFactor", FFJson(aeroData->cdFactor));
+    obj.Set("cdScale", FFJson(1.5f));
+
+    // Export raw (pre-1.5x) CD values so exported JSON matches .dat numbers directly.
+    int total = aeroData->numMach * aeroData->numAlpha;
+    std::vector<float> rawCd(static_cast<size_t>(total));
+    for (int k = 0; k < total; ++k)
+        rawCd[static_cast<size_t>(k)] = aeroData->cdrag[k] / 1.5f;
+    obj.Set("cd", JsonFromFloatGrid(rawCd.data(), aeroData->numMach,
+                                    aeroData->numAlpha));
+
+    obj.Set("cyFactor", FFJson(aeroData->cyFactor));
+    obj.Set("cy", JsonFromFloatGrid(aeroData->cy, aeroData->numMach,
+                                    aeroData->numAlpha));
+    return obj;
+}
+
+static EngineData *AirframeEngineReadJson(const FFJson &obj)
+{
+    if (!obj.IsObject())
+        return NULL;
+
+    const FFJson *jmach = obj.FindIgnoreCase("mach");
+    const FFJson *jalt = obj.FindIgnoreCase("alt");
+    const FFJson *jthrust = obj.FindIgnoreCase("thrust");
+    if (!jmach || !jalt || !jthrust || !jmach->IsArray() || !jalt->IsArray() ||
+        jmach->Empty() || jalt->Empty() || !jthrust->IsObject())
+        return NULL;
+
+    int numMach = static_cast<int>(jmach->Size());
+    int numAlt = static_cast<int>(jalt->Size());
+
+    EngineData *engineData = new EngineData;
+    engineData->numMach = numMach;
+    engineData->numAlt = numAlt;
+    engineData->mach = AllocReadInFloats(numMach);
+    engineData->alt = AllocReadInFloats(numAlt);
+    engineData->thrust[0] = AllocReadInFloats(numMach * numAlt);
+    engineData->thrust[1] = AllocReadInFloats(numMach * numAlt);
+    engineData->thrust[2] = AllocReadInFloats(numMach * numAlt);
+    engineData->fuelflow[0] = NULL;
+    engineData->fuelflow[1] = NULL;
+    engineData->fuelflow[2] = NULL;
+    engineData->hasFuelFlow = 0;
+    engineData->hasAB = false;
+
+    const FFJson *jtf = obj.FindIgnoreCase("thrustFactor");
+    const FFJson *jff = obj.FindIgnoreCase("fuelFlowFactor");
+    engineData->thrustFactor = jtf ? jtf->AsFloat(1.0f) : 1.0f;
+    engineData->fuelFlowFactor = jff ? jff->AsFloat(1.0f) : 1.0f;
+
+    static const char *const kRegimeKeys[3] = {"idle", "mil", "ab"};
+    if (!JsonToFloatArray(jmach, engineData->mach, numMach) ||
+        !JsonToFloatArray(jalt, engineData->alt, numAlt))
+    {
+        delete engineData;
+        return NULL;
+    }
+
+    for (int i = 0; i < 3; ++i)
+    {
+        const FFJson *grid = jthrust->FindIgnoreCase(kRegimeKeys[i]);
+        if (!JsonToFloatGrid(grid, engineData->thrust[i], numAlt, numMach))
+        {
+            delete engineData;
+            return NULL;
+        }
+    }
+
+    const FFJson *jfuel = obj.FindIgnoreCase("fuelFlow");
+    if (jfuel && jfuel->IsObject())
+    {
+        const FFJson *f0 = jfuel->FindIgnoreCase(kRegimeKeys[0]);
+        const FFJson *f1 = jfuel->FindIgnoreCase(kRegimeKeys[1]);
+        const FFJson *f2 = jfuel->FindIgnoreCase(kRegimeKeys[2]);
+        if (f0 && f1 && f2 && f0->IsArray() && f1->IsArray() && f2->IsArray())
+        {
+            engineData->hasFuelFlow = 1;
+            engineData->fuelflow[0] = AllocReadInFloats(numMach * numAlt);
+            engineData->fuelflow[1] = AllocReadInFloats(numMach * numAlt);
+            engineData->fuelflow[2] = AllocReadInFloats(numMach * numAlt);
+            if (!JsonToFloatGrid(f0, engineData->fuelflow[0], numAlt,
+                                 numMach) ||
+                !JsonToFloatGrid(f1, engineData->fuelflow[1], numAlt,
+                                 numMach) ||
+                !JsonToFloatGrid(f2, engineData->fuelflow[2], numAlt, numMach))
+            {
+                delete engineData;
+                return NULL;
+            }
+        }
+    }
+
+    for (int alt = 0; alt < numAlt && !engineData->hasAB; ++alt)
+    {
+        for (int mach = 0; mach < numMach && !engineData->hasAB; ++mach)
+        {
+            if (engineData->thrust[1][alt * numMach + mach] !=
+                engineData->thrust[2][alt * numMach + mach])
+                engineData->hasAB = true;
+        }
+    }
+
+    return engineData;
+}
+
+static FFJson SerializeEngineDataJson(const EngineData *engineData)
+{
+    FFJson obj = FFJson::Object();
+    if (!engineData)
+        return obj;
+
+    obj.Set("thrustFactor", FFJson(engineData->thrustFactor));
+    obj.Set("fuelFlowFactor", FFJson(engineData->fuelFlowFactor));
+    obj.Set("mach", JsonFromFloatArray(engineData->mach, engineData->numMach));
+    obj.Set("alt", JsonFromFloatArray(engineData->alt, engineData->numAlt));
+
+    static const char *const kRegimeKeys[3] = {"idle", "mil", "ab"};
+    FFJson thrustObj = FFJson::Object();
+    for (int i = 0; i < 3; ++i)
+    {
+        thrustObj.Set(kRegimeKeys[i],
+                      JsonFromFloatGrid(engineData->thrust[i],
+                                        engineData->numAlt,
+                                        engineData->numMach));
+    }
+    obj.Set("thrust", std::move(thrustObj));
+
+    if (engineData->hasFuelFlow)
+    {
+        FFJson fuelObj = FFJson::Object();
+        for (int i = 0; i < 3; ++i)
+        {
+            fuelObj.Set(kRegimeKeys[i],
+                        JsonFromFloatGrid(engineData->fuelflow[i],
+                                          engineData->numAlt,
+                                          engineData->numMach));
+        }
+        obj.Set("fuelFlow", std::move(fuelObj));
+    }
+    return obj;
+}
+
+static RollData *AirframeFcsReadJson(const FFJson &obj)
+{
+    if (!obj.IsObject())
+        return NULL;
+
+    const FFJson *jalpha = obj.FindIgnoreCase("alpha");
+    const FFJson *jqbar = obj.FindIgnoreCase("qbar");
+    const FFJson *jroll = obj.FindIgnoreCase("roll");
+    if (!jalpha || !jqbar || !jroll || !jalpha->IsArray() ||
+        !jqbar->IsArray() || jalpha->Empty() || jqbar->Empty())
+        return NULL;
+
+    int numAlpha = static_cast<int>(jalpha->Size());
+    int numQbar = static_cast<int>(jqbar->Size());
+
+    RollData *rollCmd = new RollData;
+    rollCmd->numAlpha = numAlpha;
+    rollCmd->numQbar = numQbar;
+    rollCmd->alpha = AllocReadInFloats(numAlpha);
+    rollCmd->qbar = AllocReadInFloats(numQbar);
+    rollCmd->roll = AllocReadInFloats(numAlpha * numQbar);
+
+    const FFJson *jscale = obj.FindIgnoreCase("scale");
+    float scale = jscale ? jscale->AsFloat(1.0f) : 1.0f;
+
+    if (!JsonToFloatArray(jalpha, rollCmd->alpha, numAlpha) ||
+        !JsonToFloatArray(jqbar, rollCmd->qbar, numQbar) ||
+        !JsonToFloatGrid(jroll, rollCmd->roll, numAlpha, numQbar))
+    {
+        delete rollCmd;
+        return NULL;
+    }
+
+    if (scale != 1.0f)
+    {
+        int total = numAlpha * numQbar;
+        for (int k = 0; k < total; ++k)
+            rollCmd->roll[k] *= scale;
+    }
+
+    return rollCmd;
+}
+
+static FFJson SerializeFcsDataJson(const RollData *rollCmd)
+{
+    FFJson obj = FFJson::Object();
+    if (!rollCmd)
+        return obj;
+
+    obj.Set("alpha", JsonFromFloatArray(rollCmd->alpha, rollCmd->numAlpha));
+    obj.Set("qbar", JsonFromFloatArray(rollCmd->qbar, rollCmd->numQbar));
+    obj.Set("scale", FFJson(1.0f));
+    obj.Set("roll",
+            JsonFromFloatGrid(rollCmd->roll, rollCmd->numAlpha,
+                              rollCmd->numQbar));
+    return obj;
+}
+
+bool ReadAirframeDatasetJson(const FFJson &root, AeroDataSet &dataset,
+                             LimiterMgrClass *limiterMgr, int datasetIdx)
+{
+    if (!root.IsObject())
+        return false;
+
+    const FFJson *jaf = root.FindIgnoreCase("airframe");
+    const FFJson *jaero = root.FindIgnoreCase("aero");
+    const FFJson *jeng = root.FindIgnoreCase("engine");
+    const FFJson *jfcs = root.FindIgnoreCase("fcs");
+    if (!jaf || !jaero || !jeng || !jfcs)
+        return false;
+
+    float tempInput[AeroDataSet::NumInputParams];
+    if (!ReadInputDataJson(tempInput, *jaf))
+        return false;
+
+    AeroData *aero = AirframeAeroReadJson(*jaero);
+    if (!aero)
+        return false;
+
+    EngineData *eng = AirframeEngineReadJson(*jeng);
+    if (!eng)
+    {
+        delete aero;
+        return false;
+    }
+
+    RollData *fcs = AirframeFcsReadJson(*jfcs);
+    if (!fcs)
+    {
+        delete aero;
+        delete eng;
+        return false;
+    }
+
+    AuxAeroData *aux = new AuxAeroData;
+    const FFJson *jaux = root.FindIgnoreCase("aux");
+    if (jaux && jaux->IsObject())
+        ParseJsonFields(aux, AuxAeroDataDesc, *jaux);
+    else
+        Initialise(aux, AuxAeroDataDesc);
+
+    memcpy(dataset.inputData, tempInput, sizeof(tempInput));
+    dataset.aeroData = aero;
+    dataset.engineData = eng;
+    dataset.fcsData = fcs;
+    dataset.auxaeroData = aux;
+
+    if (limiterMgr)
+    {
+        const FFJson *jlim = root.FindIgnoreCase("limiters");
+        if (jlim && jlim->IsObject())
+            limiterMgr->ReadLimitersJson(*jlim, datasetIdx);
+    }
+
+    return true;
+}
+
+FFJson SerializeAirframeDatasetJson(const char *name,
+                                    const AeroDataSet &dataset,
+                                    const LimiterMgrClass *limiterMgr,
+                                    int datasetIdx)
+{
+    FFJson root = FFJson::Object();
+    root.Set("version", 1);
+    if (name && name[0])
+        root.Set("name", name);
+    root.Set("airframe", SerializeInputDataJson(dataset.inputData));
+    root.Set("aero", SerializeAeroDataJson(dataset.aeroData));
+    root.Set("engine", SerializeEngineDataJson(dataset.engineData));
+    root.Set("fcs", SerializeFcsDataJson(dataset.fcsData));
+    if (limiterMgr)
+        root.Set("limiters", limiterMgr->SerializeLimitersJson(datasetIdx));
+    else
+        root.Set("limiters", FFJson::Object());
+    if (dataset.auxaeroData)
+        root.Set("aux",
+                 SerializeJsonFields(dataset.auxaeroData, AuxAeroDataDesc));
+    else
+        root.Set("aux", FFJson::Object());
+    return root;
 }

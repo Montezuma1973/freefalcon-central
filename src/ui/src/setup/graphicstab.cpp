@@ -17,6 +17,7 @@
 #include "graphics/include/rviewpnt.h"
 #include "dispcfg.h"
 #include "f4find.h"
+#include "ffjson.h"
 #include "graphics/include/draw2d.h"
 #include "graphics/include/devmgr.h"
 #include "dispopts.h"
@@ -197,25 +198,115 @@ void InitializeViewer(C_Window *win, RenderOTW *renderer)
      }*/
 }
 
+static bool LoadViewerViewPosJson(const char *jsonPath, ViewPos &View,
+                                  FFJson *outRoot = nullptr)
+{
+    FFJson root;
+    if (!FFJsonLoadFile(jsonPath, root) || !root.IsObject())
+        return false;
+    const FFJson *jv = root.FindIgnoreCase("view");
+    if (!jv || !jv->IsObject())
+        return false;
+    auto getF = [&](const char *k) -> float
+    {
+        const FFJson *f = jv->FindIgnoreCase(k);
+        return f ? f->AsFloat(0.0f) : 0.0f;
+    };
+    View.Xpos = getF("xPos");
+    View.Ypos = getF("yPos");
+    View.Zpos = getF("zPos");
+    View.CamPitch = getF("camPitch");
+    View.CamRoll = getF("camRoll");
+    View.CamYaw = getF("camYaw");
+    View.CamX = getF("camX");
+    View.CamY = getF("camY");
+    View.CamZ = getF("camZ");
+    if (outRoot)
+        *outRoot = std::move(root);
+    return true;
+}
+
+static void ExportViewerJson(const char *jsonPath, const ViewPos &View,
+                             const ObjectPos *objs, short numObjs,
+                             const FeaturePos *feats, short numFeats)
+{
+    FFJson root = FFJson::Object();
+    root.Set("version", 1);
+
+    FFJson jv = FFJson::Object();
+    jv.Set("xPos", FFJson(View.Xpos));
+    jv.Set("yPos", FFJson(View.Ypos));
+    jv.Set("zPos", FFJson(View.Zpos));
+    jv.Set("camPitch", FFJson(View.CamPitch));
+    jv.Set("camRoll", FFJson(View.CamRoll));
+    jv.Set("camYaw", FFJson(View.CamYaw));
+    jv.Set("camX", FFJson(View.CamX));
+    jv.Set("camY", FFJson(View.CamY));
+    jv.Set("camZ", FFJson(View.CamZ));
+    root.Set("view", std::move(jv));
+
+    FFJson oArr = FFJson::Array();
+    for (int i = 0; i < numObjs; ++i)
+    {
+        FFJson jo = FFJson::Object();
+        jo.Set("visId", FFJson(objs[i].VisID));
+        jo.Set("xPos", FFJson(objs[i].Xpos));
+        jo.Set("yPos", FFJson(objs[i].Ypos));
+        jo.Set("zPos", FFJson(objs[i].Zpos));
+        jo.Set("pitch", FFJson(objs[i].Pitch));
+        jo.Set("roll", FFJson(objs[i].Roll));
+        jo.Set("yaw", FFJson(objs[i].Yaw));
+        oArr.Push(std::move(jo));
+    }
+    root.Set("objects", std::move(oArr));
+
+    FFJson fArr = FFJson::Array();
+    for (int i = 0; i < numFeats; ++i)
+    {
+        FFJson jf = FFJson::Object();
+        jf.Set("visId", FFJson(feats[i].VisID));
+        jf.Set("priority", FFJson(feats[i].Priority));
+        jf.Set("xPos", FFJson(feats[i].Xpos));
+        jf.Set("yPos", FFJson(feats[i].Ypos));
+        jf.Set("zPos", FFJson(feats[i].Zpos));
+        jf.Set("facing", FFJson(feats[i].Facing));
+        fArr.Push(std::move(jf));
+    }
+    root.Set("features", std::move(fArr));
+
+    FFJsonSaveFile(jsonPath, root, 2);
+}
+
 void InsertSmokeCloud()
 {
     FILE *fp;
     char filename[MAX_PATH];
+    ViewPos View;
+    bool loaded = false;
 
-    sprintf(filename, "%s/config/viewer.dat", FalconDataDirectory);
-    fp = fopen(filename, "rb");
+    sprintf(filename, "%s/config/viewer.json", FalconDataDirectory);
+    loaded = LoadViewerViewPosJson(filename, View);
 
-    if (fp)
+    if (!loaded)
     {
-        ViewPos View;
+        sprintf(filename, "%s/config/viewer.dat", FalconDataDirectory);
+        fp = fopen(filename, "rb");
+
+        if (fp)
+        {
+            fread(&View, sizeof(ViewPos), 1, fp);
+            fclose(fp);
+            fp = NULL;
+            loaded = true;
+        }
+    }
+
+    if (loaded)
+    {
         Trotation rot = IMatrix;
         Tpoint pos = {0.0f};
         float scale = 100.0F;
         RViewPoint *VP;
-
-        fread(&View, sizeof(ViewPos), 1, fp);
-        fclose(fp);
-        fp = NULL;
 
         VP = SetupViewer->GetVP();
 
@@ -239,39 +330,112 @@ void LoadObjects(ViewPos &View, C_Window *win)
     char filename[MAX_PATH];
     float scale = 1.0F;
     C_Slider *slider;
+    bool loaded = false;
 
-    sprintf(filename, "%s/config/viewer.dat", FalconDataDirectory);
-    fp = fopen(filename, "rb");
-
-    if (fp)
+    // Try viewer.json first; fall back to binary viewer.dat.
     {
-        fread(&View, sizeof(ViewPos), 1, fp);
+        FFJson root;
+        sprintf(filename, "%s/config/viewer.json", FalconDataDirectory);
+        if (LoadViewerViewPosJson(filename, View, &root))
+        {
+            const FFJson *jo = root.FindIgnoreCase("objects");
+            if (Objects)
+                delete[] Objects;
+            NumObjects = (jo && jo->IsArray()) ?
+                             static_cast<short>(jo->Size()) :
+                             0;
+            Objects = new ObjectPos[NumObjects];
+            for (int i = 0; i < NumObjects; ++i)
+            {
+                const FFJson *el = jo->At(static_cast<size_t>(i));
+                auto g = [&](const char *k) -> float
+                {
+                    const FFJson *v =
+                        (el && el->IsObject()) ? el->FindIgnoreCase(k) : nullptr;
+                    return v ? v->AsFloat(0.0f) : 0.0f;
+                };
+                Objects[i].VisID = g("visId");
+                Objects[i].Xpos = g("xPos");
+                Objects[i].Ypos = g("yPos");
+                Objects[i].Zpos = g("zPos");
+                Objects[i].Pitch = g("pitch");
+                Objects[i].Roll = g("roll");
+                Objects[i].Yaw = g("yaw");
+            }
 
-        fread(&Temp, sizeof(float), 1, fp);
+            const FFJson *jf = root.FindIgnoreCase("features");
+            if (Features)
+                delete[] Features;
+            NumFeatures = (jf && jf->IsArray()) ?
+                              static_cast<short>(jf->Size()) :
+                              0;
+            Features = new FeaturePos[NumFeatures];
+            for (int i = 0; i < NumFeatures; ++i)
+            {
+                const FFJson *el = jf->At(static_cast<size_t>(i));
+                auto g = [&](const char *k) -> float
+                {
+                    const FFJson *v =
+                        (el && el->IsObject()) ? el->FindIgnoreCase(k) : nullptr;
+                    return v ? v->AsFloat(0.0f) : 0.0f;
+                };
+                Features[i].VisID = g("visId");
+                Features[i].Priority = g("priority");
+                Features[i].Xpos = g("xPos");
+                Features[i].Ypos = g("yPos");
+                Features[i].Zpos = g("zPos");
+                Features[i].Facing = g("facing");
+            }
+            loaded = true;
+        }
+    }
 
-        if (Objects)
-            delete[] Objects;
+    if (!loaded)
+    {
+        sprintf(filename, "%s/config/viewer.dat", FalconDataDirectory);
+        fp = fopen(filename, "rb");
 
-        NumObjects = static_cast<short>(FloatToInt32(Temp));
+        if (fp)
+        {
+            fread(&View, sizeof(ViewPos), 1, fp);
 
-        Objects = new ObjectPos[NumObjects];
+            fread(&Temp, sizeof(float), 1, fp);
 
-        fread(Objects, sizeof(ObjectPos), NumObjects, fp);
+            if (Objects)
+                delete[] Objects;
 
-        fread(&Temp, sizeof(float), 1, fp);
+            NumObjects = static_cast<short>(FloatToInt32(Temp));
 
-        if (Features)
-            delete[] Features;
+            Objects = new ObjectPos[NumObjects];
 
-        NumFeatures = static_cast<short>(FloatToInt32(Temp));
+            fread(Objects, sizeof(ObjectPos), NumObjects, fp);
 
-        Features = new FeaturePos[NumFeatures];
+            fread(&Temp, sizeof(float), 1, fp);
 
-        fread(Features, sizeof(FeaturePos), NumFeatures, fp);
+            if (Features)
+                delete[] Features;
 
-        fclose(fp);
+            NumFeatures = static_cast<short>(FloatToInt32(Temp));
 
-        fp = NULL;
+            Features = new FeaturePos[NumFeatures];
+
+            fread(Features, sizeof(FeaturePos), NumFeatures, fp);
+
+            fclose(fp);
+            fp = NULL;
+            loaded = true;
+
+            if (g_bExportJson)
+            {
+                sprintf(filename, "%s/config/viewer.json", FalconDataDirectory);
+                ExportViewerJson(filename, View, Objects, NumObjects, Features,
+                                 NumFeatures);
+            }
+        }
+    }
+
+    if (loaded)
+    {
 
         slider = (C_Slider *)win->FindControl(VEHICLE_SIZE);
 

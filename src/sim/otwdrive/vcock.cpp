@@ -870,6 +870,26 @@ bool OTWDriverClass::VCock_SetCanvas(char** plinePtr, Canvas3D** canvaspp)
     return true;
 }
 
+#include "ffjson.h"
+
+static FFJson* s_pExportVDials = nullptr;
+
+static FFJson MakeJsonTpoint3(const Tpoint& pt)
+{
+    FFJson arr = FFJson::Array();
+    arr.Push(FFJson(pt.x));
+    arr.Push(FFJson(pt.y));
+    arr.Push(FFJson(pt.z));
+    return arr;
+}
+
+static FFJson MakeJsonHexColor(unsigned long col)
+{
+    char buf[32];
+    sprintf(buf, "0x%08lx", col);
+    return FFJson(buf);
+}
+
 void OTWDriverClass::VCock_ParseVDial(FILE* fp)
 {
     VDialInitStr vdialInitStr;
@@ -968,8 +988,69 @@ void OTWDriverClass::VCock_ParseVDial(FILE* fp)
     vdialInitStr.pRender = renderer;
     VDial* vdial = new VDial(&vdialInitStr);
     mpVDials.push_back(vdial);
+    if (s_pExportVDials)
+    {
+        FFJson jd = FFJson::Object();
+        FFJson jpts = FFJson::Array();
+        FFJson jvals = FFJson::Array();
+        for (int k = 0; k < vdialInitStr.endPoints; ++k)
+        {
+            jpts.Push(FFJson(vdialInitStr.ppoints[k]));
+            jvals.Push(FFJson(vdialInitStr.pvalues[k]));
+        }
+        jd.Set("points", std::move(jpts));
+        jd.Set("values", std::move(jvals));
+        jd.Set("radius", FFJson(vdialInitStr.radius));
+        jd.Set("color", MakeJsonHexColor(vdialInitStr.color));
+        jd.Set("callback", FFJson(vdialInitStr.callback));
+        if (vdialInitStr.pUL && vdialInitStr.pUR && vdialInitStr.pLL)
+        {
+            jd.Set("ul", MakeJsonTpoint3(*vdialInitStr.pUL));
+            jd.Set("ur", MakeJsonTpoint3(*vdialInitStr.pUR));
+            jd.Set("ll", MakeJsonTpoint3(*vdialInitStr.pLL));
+        }
+        s_pExportVDials->Push(std::move(jd));
+    }
     delete[] vdialInitStr.ppoints;
     delete[] vdialInitStr.pvalues;
+}
+
+static std::string ReplaceFileExtJson(const char* path)
+{
+    if (!path)
+        return std::string();
+    std::string s(path);
+    size_t dot = s.find_last_of('.');
+    size_t slash = s.find_last_of("/\\");
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
+        s.resize(dot);
+    s += ".json";
+    return s;
+}
+
+static bool ReadJsonTpoint3(const FFJson* arr, Tpoint& out)
+{
+    if (!arr || !arr->IsArray() || arr->Size() < 3)
+        return false;
+    out.x = arr->At(0)->AsFloat();
+    out.y = arr->At(1)->AsFloat();
+    out.z = arr->At(2)->AsFloat();
+    return true;
+}
+
+static unsigned long ReadJsonHexColor(const FFJson* v, unsigned long defVal)
+{
+    if (!v)
+        return defVal;
+    if (v->IsString())
+    {
+        unsigned long col = defVal;
+        sscanf(v->AsString().c_str(), "%lx", &col);
+        return col;
+    }
+    if (v->IsNumber())
+        return static_cast<unsigned long>(v->AsInt64(static_cast<int64_t>(defVal)));
+    return defVal;
 }
 
 bool OTWDriverClass::VCock_Init(int eCPVisType, TCHAR* eCPName,
@@ -999,18 +1080,289 @@ bool OTWDriverClass::VCock_Init(int eCPVisType, TCHAR* eCPName,
     // RV - RED - Init to default value
     vBoresightY = 0.75f;
 
-    // COBRA - RED - Default Hud Color if not assigned by DAT FILE
-    // TheHud->SetHudColor(DEFAULT_HUD_COLOR);
-
     // RV - Biker - Use fallback for cockpit path
-    //FindCockpit(pCPFile, (Vis_Types)eCPVisType, eCPName, eCPNameNCTR, strCPFile);
     FindCockpit(pCPFile, (Vis_Types)eCPVisType, eCPName, eCPNameNCTR, strCPFile,
                 TRUE);
+
+    // Try sibling 3dckpit.json first; fall back to 3dckpit.dat.
+    std::string jsonPath = ReplaceFileExtJson(strCPFile);
+    {
+        FFJson root;
+        if (FFJsonLoadFile(jsonPath.c_str(), root) && root.IsObject())
+        {
+            const FFJson* jrtt = root.FindIgnoreCase("rttTarget");
+            if (jrtt && jrtt->IsObject())
+            {
+                const FFJson* jx = jrtt->FindIgnoreCase("width");
+                const FFJson* jy = jrtt->FindIgnoreCase("height");
+                const FFJson* jb = jrtt->FindIgnoreCase("bpp");
+                txRes = jx ? jx->AsInt(768) : 768;
+                tyRes = jy ? jy->AsInt(768) : 768;
+                tBpp = jb ? jb->AsInt(32) : 32;
+                resScale = g_rttSS;
+                g_rttFontScale = g_rttSS;
+                txRes = (int)(768.0f * g_rttSS);
+                tyRes = (int)(768.0f * g_rttSS);
+                VirtualDisplay::SetupRttTarget(txRes, tyRes, tBpp);
+                bRTTTarget = true;
+            }
+
+            auto loadRttDisplay = [&](const char* key, Render2D** canvaspp,
+                                      int dev)
+            {
+                const FFJson* d = root.FindIgnoreCase(key);
+                if (!d || !d->IsObject())
+                    return;
+                Tpoint ul{}, ur{}, ll{};
+                if (!ReadJsonTpoint3(d->FindIgnoreCase("ul"), ul) ||
+                    !ReadJsonTpoint3(d->FindIgnoreCase("ur"), ur) ||
+                    !ReadJsonTpoint3(d->FindIgnoreCase("ll"), ll))
+                    return;
+                char buf[256];
+                const FFJson* jrect = d->FindIgnoreCase("rect");
+                const FFJson* jbl = d->FindIgnoreCase("blend");
+                const FFJson* jal = d->FindIgnoreCase("alpha");
+                if (jrect && jrect->IsArray() && jrect->Size() >= 4)
+                {
+                    char bl = (jbl && jbl->IsString() && !jbl->AsString().empty()) ?
+                                  jbl->AsString()[0] :
+                                  'c';
+                    float al = jal ? jal->AsFloat(1.0f) : 1.0f;
+                    sprintf(buf, "%g %g %g %g %g %g %g %g %g %d %d %d %d %c %g;",
+                            ul.x, ul.y, ul.z, ur.x, ur.y, ur.z, ll.x, ll.y, ll.z,
+                            jrect->At(0)->AsInt(), jrect->At(1)->AsInt(),
+                            jrect->At(2)->AsInt(), jrect->At(3)->AsInt(), bl, al);
+                }
+                else
+                {
+                    sprintf(buf, "%g %g %g %g %g %g %g %g %g;", ul.x, ul.y,
+                            ul.z, ur.x, ur.y, ur.z, ll.x, ll.y, ll.z);
+                }
+                char* ptr = buf;
+                VCock_SetRttCanvas(&ptr, canvaspp, dev);
+            };
+
+            loadRttDisplay("hud", &vHUDrenderer, 1);
+            loadRttDisplay("rwr", &vRWRrenderer, 2);
+            loadRttDisplay("ded", &vDEDrenderer, 3);
+            loadRttDisplay("pfl", &vPFLrenderer, 4);
+
+            const FFJson* jmach = root.FindIgnoreCase("mach");
+            if (jmach && jmach->IsObject())
+            {
+                Tpoint ul{}, ur{}, ll{};
+                if (ReadJsonTpoint3(jmach->FindIgnoreCase("ul"), ul) &&
+                    ReadJsonTpoint3(jmach->FindIgnoreCase("ur"), ur) &&
+                    ReadJsonTpoint3(jmach->FindIgnoreCase("ll"), ll))
+                {
+                    char buf[200];
+                    sprintf(buf, "%g %g %g %g %g %g %g %g %g;", ul.x, ul.y,
+                            ul.z, ur.x, ur.y, ur.z, ll.x, ll.y, ll.z);
+                    char* ptr = buf;
+                    VCock_SetCanvas(&ptr, &vcInfo.vMACHrenderer);
+                }
+            }
+
+            auto loadMfd = [&](const char* key, Tpoint& oUl, Tpoint& oUr,
+                               Tpoint& oLl, int& oL, int& oT, int& oR, int& oB,
+                               char& oBlend, float& oAlpha, int defL, int defT,
+                               int defR, int defB)
+            {
+                const FFJson* d = root.FindIgnoreCase(key);
+                if (!d || !d->IsObject())
+                    return;
+                Tpoint ul{}, ur{}, ll{};
+                if (!ReadJsonTpoint3(d->FindIgnoreCase("ul"), ul) ||
+                    !ReadJsonTpoint3(d->FindIgnoreCase("ur"), ur) ||
+                    !ReadJsonTpoint3(d->FindIgnoreCase("ll"), ll))
+                    return;
+                int tL = defL, tT = defT, tR = defR, tB = defB;
+                const FFJson* jrect = d->FindIgnoreCase("rect");
+                if (jrect && jrect->IsArray() && jrect->Size() >= 4)
+                {
+                    tL = jrect->At(0)->AsInt(defL);
+                    tT = jrect->At(1)->AsInt(defT);
+                    tR = jrect->At(2)->AsInt(defR);
+                    tB = jrect->At(3)->AsInt(defB);
+                }
+                if (tL > 1) tL = (int)(resScale * (float)tL);
+                if (tR > 1) tR = (int)(resScale * (float)tR);
+                if (tT > 1) tT = (int)(resScale * (float)tT);
+                if (tB > 1) tB = (int)(resScale * (float)tB);
+                const FFJson* jbl = d->FindIgnoreCase("blend");
+                const FFJson* jal = d->FindIgnoreCase("alpha");
+                oUl = ul; oUr = ur; oLl = ll;
+                oL = tL; oT = tT; oR = tR; oB = tB;
+                oBlend = (jbl && jbl->IsString() && !jbl->AsString().empty()) ?
+                             jbl->AsString()[0] :
+                             'c';
+                oAlpha = jal ? jal->AsFloat(1.0f) : 1.0f;
+            };
+
+            loadMfd("mfdLeft", lMFDul, lMFDur, lMFDll, ltMFDleft, ltMFDtop,
+                    ltMFDright, ltMFDbottom, lcMFDblend, lcMFDalpha, tlMFDleft,
+                    tlMFDtop, tlMFDright, tlMFDbottom);
+            loadMfd("mfdRight", rMFDul, rMFDur, rMFDll, rtMFDleft, rtMFDtop,
+                    rtMFDright, rtMFDbottom, rcMFDblend, rcMFDalpha, trMFDleft,
+                    trMFDtop, trMFDright, trMFDbottom);
+
+            const FFJson* jdials = root.FindIgnoreCase("dials");
+            if (jdials && jdials->IsArray())
+            {
+                for (size_t i = 0; i < jdials->Size(); ++i)
+                {
+                    const FFJson* jd = jdials->At(i);
+                    if (!jd || !jd->IsObject())
+                        continue;
+                    VDialInitStr vis;
+                    ZeroMemory(&vis, sizeof vis);
+                    vis.callback = -1;
+                    Tpoint ul{}, ur{}, ll{};
+                    const FFJson* jpts = jd->FindIgnoreCase("points");
+                    const FFJson* jvals = jd->FindIgnoreCase("values");
+                    int nPts = (jpts && jpts->IsArray()) ?
+                                   static_cast<int>(jpts->Size()) :
+                                   0;
+                    vis.endPoints = nPts;
+                    if (nPts > 0)
+                    {
+                        vis.ppoints = new float[nPts];
+                        vis.pvalues = new float[nPts];
+                        for (int k = 0; k < nPts; ++k)
+                        {
+                            vis.ppoints[k] = jpts->At(k)->AsFloat();
+                            vis.pvalues[k] =
+                                (jvals && jvals->IsArray() &&
+                                 static_cast<size_t>(k) < jvals->Size()) ?
+                                    jvals->At(k)->AsFloat() :
+                                    0.0f;
+                        }
+                    }
+                    const FFJson* jrad = jd->FindIgnoreCase("radius");
+                    if (jrad) vis.radius = jrad->AsFloat();
+                    vis.color = ReadJsonHexColor(jd->FindIgnoreCase("color"), 0);
+                    const FFJson* jcb = jd->FindIgnoreCase("callback");
+                    if (jcb) vis.callback = jcb->AsInt(-1);
+                    if (ReadJsonTpoint3(jd->FindIgnoreCase("ul"), ul) &&
+                        ReadJsonTpoint3(jd->FindIgnoreCase("ur"), ur) &&
+                        ReadJsonTpoint3(jd->FindIgnoreCase("ll"), ll))
+                    {
+                        vis.pUL = &ul; vis.pUR = &ur; vis.pLL = &ll;
+                    }
+                    vis.pRender = renderer;
+                    mpVDials.push_back(new VDial(&vis));
+                    delete[] vis.ppoints;
+                    delete[] vis.pvalues;
+                }
+            }
+
+            const FFJson* jcols = root.FindIgnoreCase("colors");
+            if (jcols && jcols->IsObject())
+            {
+                static const char* const kColorKeys[9] = {
+                    "padBackground", "padLiftLine", "padBoxSide",
+                    "padBoxTop",     "padTick",     "needle0",
+                    "needle1",       "ded",         "rwr"};
+                for (int c = 0; c < 9; ++c)
+                {
+                    const FFJson* jc = jcols->FindIgnoreCase(kColorKeys[c]);
+                    if (jc)
+                    {
+                        pVColors[0][c] = ReadJsonHexColor(jc, pVColors[0][c]);
+                        pVColors[1][c] = CalculateNVGColor(pVColors[0][c]);
+                    }
+                }
+                p3DpitHilite = ReadJsonHexColor(
+                    jcols->FindIgnoreCase("hilight"), p3DpitHilite);
+                p3DpitLolite = ReadJsonHexColor(
+                    jcols->FindIgnoreCase("lolight"), p3DpitLolite);
+                liftlinecolor = ReadJsonHexColor(
+                    jcols->FindIgnoreCase("liftLineColor"), liftlinecolor);
+            }
+
+            const FFJson* jmod = root.FindIgnoreCase("models");
+            if (jmod && jmod->IsObject())
+            {
+                const FFJson* m0 = jmod->FindIgnoreCase("cockpit");
+                const FFJson* m1 = jmod->FindIgnoreCase("cockpitDf");
+                const FFJson* m2 = jmod->FindIgnoreCase("main");
+                const FFJson* m3 = jmod->FindIgnoreCase("damaged");
+                if (m0) vrCockpitModel[0] = m0->AsInt(vrCockpitModel[0]);
+                if (m1) vrCockpitModel[1] = m1->AsInt(vrCockpitModel[1]);
+                if (m2) vrCockpitModel[2] = m2->AsInt(vrCockpitModel[2]);
+                if (m3) vrCockpitModel[3] = m3->AsInt(vrCockpitModel[3]);
+            }
+
+            const FFJson* jzb = root.FindIgnoreCase("zBuffering");
+            if (jzb) bVCockZBuffering = jzb->AsInt(bVCockZBuffering);
+            const FFJson* jbs = root.FindIgnoreCase("boresightY");
+            if (jbs) vBoresightY = jbs->AsFloat(vBoresightY);
+            const FFJson* jnew = root.FindIgnoreCase("useNew3dPit");
+            if (jnew) g_bUseNew3dpit = jnew->AsBool(g_bUseNew3dpit);
+
+            if (!vPFLrenderer)
+                VCock_SetRttCanvas(NULL, &vPFLrenderer, 6);
+            return true;
+        }
+    }
 
     pcockpitDataFile = CP_OPEN(strCPFile, "r");
 
     F4Assert(pcockpitDataFile); //Error: Couldn't open file
     DebugLineNum = 0;
+
+    FFJson expRoot = FFJson::Object();
+    FFJson expDials = FFJson::Array();
+    if (g_bExportJson)
+        s_pExportVDials = &expDials;
+
+    auto recordDisplayLine = [&](const char* key, const char* rawRest, bool withRtt)
+    {
+        if (!g_bExportJson || !rawRest)
+            return;
+        char copyBuf[MAX_LINE_BUFFER];
+        strncpy(copyBuf, rawRest, sizeof(copyBuf) - 1);
+        copyBuf[sizeof(copyBuf) - 1] = '\0';
+        char* p = copyBuf;
+        char* tok = FindToken(&p, "=;\n");
+        if (!tok)
+            return;
+        Tpoint ul{}, ur{}, ll{};
+        int tL = 0, tT = 0, tR = 0, tB = 0;
+        char cBlend = 'c';
+        float cAlpha = 1.0f;
+        int n = withRtt ?
+                    sscanf(tok,
+                           "%f %f %f %f %f %f %f %f %f %d %d %d %d %c %f",
+                           &ul.x, &ul.y, &ul.z, &ur.x, &ur.y, &ur.z, &ll.x,
+                           &ll.y, &ll.z, &tL, &tT, &tR, &tB, &cBlend, &cAlpha) :
+                    sscanf(tok, "%f %f %f %f %f %f %f %f %f", &ul.x, &ul.y,
+                           &ul.z, &ur.x, &ur.y, &ur.z, &ll.x, &ll.y, &ll.z);
+        if (n >= 9)
+        {
+            FFJson d = FFJson::Object();
+            d.Set("ul", MakeJsonTpoint3(ul));
+            d.Set("ur", MakeJsonTpoint3(ur));
+            d.Set("ll", MakeJsonTpoint3(ll));
+            if (withRtt && n >= 13)
+            {
+                FFJson r = FFJson::Array();
+                r.Push(FFJson(tL));
+                r.Push(FFJson(tT));
+                r.Push(FFJson(tR));
+                r.Push(FFJson(tB));
+                d.Set("rect", std::move(r));
+                if (n >= 14)
+                {
+                    char bstr[2] = {cBlend, '\0'};
+                    d.Set("blend", FFJson(bstr));
+                }
+                if (n >= 15)
+                    d.Set("alpha", FFJson(cAlpha));
+            }
+            expRoot.Set(key, std::move(d));
+        }
+    };
 
     while (not quitFlag)
     {
@@ -1040,6 +1392,14 @@ bool OTWDriverClass::VCock_Init(int eCPVisType, TCHAR* eCPName,
 
             if (sscanf(ptoken, "%d %d %d", &txRes, &tyRes, &tBpp) >= 2)
             {
+                if (g_bExportJson)
+                {
+                    FFJson jrtt = FFJson::Object();
+                    jrtt.Set("width", FFJson(txRes));
+                    jrtt.Set("height", FFJson(tyRes));
+                    jrtt.Set("bpp", FFJson(tBpp));
+                    expRoot.Set("rttTarget", std::move(jrtt));
+                }
                 // Cobra - Lower screen resolutions need a smaller canvas (font is too small)
                 // PHASE: 1024 = RTT atlas ~1:1 (antialiasing of all displays), see
                 // VCock_SetRttCanvas. resScale scales the zones -> apparent size preserved.
@@ -1062,6 +1422,7 @@ bool OTWDriverClass::VCock_Init(int eCPVisType, TCHAR* eCPName,
         }
         else if (not strcmpi(ptoken, PROP_HUD_STR)) // the hud
         {
+            recordDisplayLine("hud", plinePtr, true);
             if (not VCock_SetRttCanvas(&plinePtr, &vHUDrenderer, 1)) // ASSO:
             {
 
@@ -1071,6 +1432,7 @@ bool OTWDriverClass::VCock_Init(int eCPVisType, TCHAR* eCPName,
         }
         else if (not strcmpi(ptoken, PROP_RWR_STR)) //  the rwr
         {
+            recordDisplayLine("rwr", plinePtr, true);
             if (not VCock_SetRttCanvas(&plinePtr, &vRWRrenderer, 2)) // ASSO:
             {
                 plinePtr = plinePtr; // Release mode compile warning
@@ -1079,6 +1441,7 @@ bool OTWDriverClass::VCock_Init(int eCPVisType, TCHAR* eCPName,
         }
         else if (not strcmpi(ptoken, TYPE_DED_STR)) //  the ded
         {
+            recordDisplayLine("ded", plinePtr, true);
             if (not VCock_SetRttCanvas(&plinePtr, &vDEDrenderer, 3)) // ASSO:
             {
                 plinePtr = plinePtr; // Release mode compile warning
@@ -1087,6 +1450,7 @@ bool OTWDriverClass::VCock_Init(int eCPVisType, TCHAR* eCPName,
         }
         else if (not strcmpi(ptoken, PROP_DED_PFL)) //  the pfl
         {
+            recordDisplayLine("pfl", plinePtr, true);
             if (not VCock_SetRttCanvas(&plinePtr, &vPFLrenderer, 4)) // ASSO:
             {
                 plinePtr = plinePtr; // Release mode compile warning
@@ -1095,6 +1459,7 @@ bool OTWDriverClass::VCock_Init(int eCPVisType, TCHAR* eCPName,
         }
         else if (not strcmpi(ptoken, TYPE_MACHASI_STR)) //  the rwr
         {
+            recordDisplayLine("mach", plinePtr, false);
             if (not VCock_SetCanvas(&plinePtr, &vcInfo.vMACHrenderer))
             {
                 plinePtr = plinePtr; // Release mode compile warning
@@ -1103,6 +1468,7 @@ bool OTWDriverClass::VCock_Init(int eCPVisType, TCHAR* eCPName,
         }
         else if (not strcmpi(ptoken, PROP_MFDLEFT_STR)) // left MFD
         {
+            recordDisplayLine("mfdLeft", plinePtr, true);
             Tpoint ul, ur, ll;
             int tLeft, tTop, tRight, tBottom; // ASSO:
             char cBlend = 'c';
@@ -1145,6 +1511,7 @@ bool OTWDriverClass::VCock_Init(int eCPVisType, TCHAR* eCPName,
         }
         else if (not strcmpi(ptoken, PROP_MFDRIGHT_STR)) // right MFD
         {
+            recordDisplayLine("mfdRight", plinePtr, true);
             Tpoint ul, ur, ll;
             int tLeft, tTop, tRight, tBottom; // ASSO:
             char cBlend = 'c';
@@ -1304,6 +1671,37 @@ bool OTWDriverClass::VCock_Init(int eCPVisType, TCHAR* eCPName,
         {
             F4Assert(not "Unknown Line in 3dfile");
         }
+    }
+
+    s_pExportVDials = nullptr;
+    if (g_bExportJson)
+    {
+        if (expDials.Size() > 0)
+            expRoot.Set("dials", std::move(expDials));
+
+        FFJson jcols = FFJson::Object();
+        static const char* const kColorKeys[9] = {
+            "padBackground", "padLiftLine", "padBoxSide",
+            "padBoxTop",     "padTick",     "needle0",
+            "needle1",       "ded",         "rwr"};
+        for (int c = 0; c < 9; ++c)
+            jcols.Set(kColorKeys[c], MakeJsonHexColor(pVColors[0][c]));
+        jcols.Set("hilight", MakeJsonHexColor(p3DpitHilite));
+        jcols.Set("lolight", MakeJsonHexColor(p3DpitLolite));
+        jcols.Set("liftLineColor", MakeJsonHexColor(liftlinecolor));
+        expRoot.Set("colors", std::move(jcols));
+
+        FFJson jmod = FFJson::Object();
+        jmod.Set("cockpit", FFJson(vrCockpitModel[0]));
+        jmod.Set("cockpitDf", FFJson(vrCockpitModel[1]));
+        jmod.Set("main", FFJson(vrCockpitModel[2]));
+        jmod.Set("damaged", FFJson(vrCockpitModel[3]));
+        expRoot.Set("models", std::move(jmod));
+
+        expRoot.Set("zBuffering", FFJson(bVCockZBuffering));
+        expRoot.Set("boresightY", FFJson(vBoresightY));
+        expRoot.Set("useNew3dPit", FFJson(g_bUseNew3dpit));
+        FFJsonSaveFile(jsonPath.c_str(), expRoot);
     }
 
     // Check for missing PFL RTT data
@@ -6698,15 +7096,60 @@ bool OTWDriverClass::Button3D_Init(int eCPVisType, TCHAR* eCPName,
     for (char* p = strCPFile; *p; ++p)
         if (*p == '\\')
             *p = '/';
-    Button3DDataFile = fopen(strCPFile, "r");
-
 
     Button3DList.numbuttons = 0;
     Button3DList.debugbutton = 0;
     Button3DList.clicked = 0; //Wombat778 10-15-2003 removed clickx and clicky
 
+    // Try sibling 3dbuttons.json first; fall back to 3dbuttons.dat.
+    std::string btnJsonPath = ReplaceFileExtJson(strCPFile);
+    {
+        FFJson root;
+        if (FFJsonLoadFile(btnJsonPath.c_str(), root))
+        {
+            const FFJson* arr = root.IsArray() ?
+                                    &root :
+                                    root.FindIgnoreCase("buttons");
+            if (arr && arr->IsArray())
+            {
+                for (size_t i = 0; i < arr->Size(); ++i)
+                {
+                    const FFJson* jb = arr->At(i);
+                    if (!jb || !jb->IsObject())
+                        continue;
+                    const FFJson* jfn = jb->FindIgnoreCase("function");
+                    if (!jfn || !jfn->IsString())
+                        continue;
+                    auto& b = Button3DList.buttons[Button3DList.numbuttons];
+                    ReadJsonTpoint3(jb->FindIgnoreCase("loc"), b.loc);
+                    const FFJson* jdist = jb->FindIgnoreCase("dist");
+                    const FFJson* jsnd = jb->FindIgnoreCase("sound");
+                    const FFJson* jmb = jb->FindIgnoreCase("mouseButton");
+                    b.dist = jdist ? jdist->AsFloat() : 0.0f;
+                    b.sound = jsnd ? jsnd->AsInt(0) : 0;
+                    b.mousebutton = jmb ? jmb->AsInt(1) : 1;
+                    InputFunctionType tempfunc =
+                        FindFunctionFromString(const_cast<char*>(jfn->AsString().c_str()));
+                    b.function = tempfunc;
+                    b.groupId = -1;
+                    b.groupPos = 0;
+                    if (tempfunc)
+                        b.buttonId = UserFunctionTable.GetButtonId(tempfunc);
+                    Button3DList.numbuttons++;
+                }
+                extern bool g_bVrSwitchGroups;
+                if (g_bVrSwitchGroups)
+                    BuildSwitchGroups(&Button3DList);
+                return true;
+            }
+        }
+    }
+
+    Button3DDataFile = fopen(strCPFile, "r");
+
     if (Button3DDataFile)
     {
+        FFJson exportBtns = FFJson::Array();
         if (not feof(Button3DDataFile))
             fgets(templine, 256,
                   Button3DDataFile); //Just read a dummy line for comments etc..
@@ -6746,11 +7189,35 @@ bool OTWDriverClass::Button3D_Init(int eCPVisType, TCHAR* eCPName,
                         .buttonId = UserFunctionTable.GetButtonId(
                         tempfunc); //GetButtonId is a terribly slow function because it has to traverse a hash table.
 
+                if (g_bExportJson)
+                {
+                    auto& b = Button3DList.buttons[Button3DList.numbuttons];
+                    FFJson jb = FFJson::Object();
+                    jb.Set("function", tempfunction);
+                    FFJson loc = FFJson::Array();
+                    loc.Push(FFJson(b.loc.x));
+                    loc.Push(FFJson(b.loc.y));
+                    loc.Push(FFJson(b.loc.z));
+                    jb.Set("loc", std::move(loc));
+                    jb.Set("dist", FFJson(b.dist));
+                    jb.Set("sound", b.sound);
+                    jb.Set("mouseButton", b.mousebutton);
+                    exportBtns.Push(std::move(jb));
+                }
+
                 Button3DList.numbuttons++;
             }
         }
 
         fclose(Button3DDataFile);
+
+        if (g_bExportJson && !exportBtns.Empty())
+        {
+            FFJson root = FFJson::Object();
+            root.Set("version", 1);
+            root.Set("buttons", std::move(exportBtns));
+            FFJsonSaveFile(btnJsonPath.c_str(), root, 2);
+        }
 
         // Artscout - 2026: collapse multi-position rotaries to one cyclable hotspot (unless disabled via cfg).
         extern bool g_bVrSwitchGroups;
