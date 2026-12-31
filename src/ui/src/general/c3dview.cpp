@@ -22,6 +22,7 @@
 extern C_Handler *gMainHandler;
 
 #include "graphics/dxengine/dxvbmanager.h"
+#include "graphics/dxengine/irenderbackend.h"
 #include "graphics/include/fflog.h" // Artscout - 2026: menu texture diagnostic
 extern bool g_bUse_DX_Engine;
 
@@ -617,11 +618,28 @@ BOOL C_3dViewer::View3d(long ID)
             // rend3d_->SetTime(Time_+(GetCurrentTime() % 60000l));
 
             //JAM 16Dec03
-            if (DisplayOptions.bZBuffering)
+            extern bool g_bUseGpu;
+            if (DisplayOptions.bZBuffering or g_bUseGpu)
                 rend3d_->context.SetZBuffering(TRUE);
 
             // Initalize the Frame
             rend3d_->context.StartFrame();
+
+            // Confine GPU 3D object draws to this viewer's client pane inside the screen-sized RTT.
+            // BindSceneRtt resets the viewport to the full RTT (e.g. 1280x1024), so without this the
+            // model draws centered on the full screen instead of inside `viewport` -- on screens like
+            // Tactical Reference (top-right client pane) the model lands completely outside the readback
+            // rect that StampRttIntoMenu copies back to the 2D UI.
+            if (g_bUseGpu and m_pRTT)
+            {
+                extern IRenderBackend *g_pRenderBackend;
+                const int vw = viewport.right - viewport.left;
+                const int vh = viewport.bottom - viewport.top;
+                if (g_pRenderBackend and vw > 0 and vh > 0)
+                    g_pRenderBackend->SetViewportRect(viewport.left,
+                                                      viewport.top, vw, vh);
+            }
+
             // and the 3D display
             rend3d_->StartDraw();
 
@@ -631,7 +649,7 @@ BOOL C_3dViewer::View3d(long ID)
             ObjectLOD::WaitUpdates();
             TheTextureBank.WaitUpdates();
 
-            if (DisplayOptions.bZBuffering)
+            if (DisplayOptions.bZBuffering or g_bUseGpu)
                 rend3d_->context.FlushPolyLists();
 
             rend3d_->EndDraw();
