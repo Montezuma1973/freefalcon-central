@@ -9,6 +9,11 @@ Combat Simulator. Most of the development was done from a small group of
 people dedicated to the scene. Now we're going open source, and anybody can
 contribute.
 
+## Documentation & Manuals
+
+- [Falcon 4.0 - Original Manual.pdf](Falcon%204.0%20-%20Original%20Manual.pdf) — Original Falcon 4.0 pilot and reference manual.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Engine architecture, subsystems, and runtime diagrams.
+
 ## Build Instructions
 
 This is a summary of the requirements and steps to build and run FreeFalcon
