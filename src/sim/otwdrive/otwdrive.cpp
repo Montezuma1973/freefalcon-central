@@ -2034,7 +2034,8 @@ void OTWDriverClass::Enter(void)
 #endif
 #endif
 
-    OTWDisplayMode startMode = Mode2DCockpit;
+    extern bool g_bStartIn3Dpit;
+    OTWDisplayMode startMode = g_bStartIn3Dpit ? Mode3DCockpit : Mode2DCockpit;
 
     SetShutdown(0);
     // FRB - ALERT
