@@ -359,7 +359,7 @@ NPRESULT __stdcall NP_StopDataTransmission()
 // Update:
 //
 // Description:Made it work in C, some horrible code there I guess..
-// There´s a 200byte mem-leak here too...
+// There's a 200byte mem-leak here too...
 //
 //*********************************************************************/
 NPRESULT NPClient_Init(char *csDLLPath)
@@ -367,10 +367,24 @@ NPRESULT NPClient_Init(char *csDLLPath)
 
     NPRESULT result = NP_OK;
 
-    char csNPClientDLLFullPath[1024];
+    if (!csDLLPath || !csDLLPath[0])
+        return NP_ERR_DLL_NOT_FOUND;
 
-    strcpy(csNPClientDLLFullPath, csDLLPath);
-    strcat(csNPClientDLLFullPath, "NPClient.dll");
+    char csNPClientDLLFullPath[1024];
+    size_t pathLen = strlen(csDLLPath);
+    const char *sep =
+        (pathLen > 0 && csDLLPath[pathLen - 1] != '\\' &&
+         csDLLPath[pathLen - 1] != '/') ?
+            "\\" :
+            "";
+#ifdef _WIN64
+    const char *dllName = "NPClient64.dll";
+#else
+    const char *dllName = "NPClient.dll";
+#endif
+    _snprintf(csNPClientDLLFullPath, sizeof(csNPClientDLLFullPath) - 1,
+              "%s%s%s", csDLLPath, sep, dllName);
+    csNPClientDLLFullPath[sizeof(csNPClientDLLFullPath) - 1] = '\0';
 
     ghNPClientDLL = LoadLibrary(csNPClientDLLFullPath);
 
@@ -626,8 +640,8 @@ char *GetDllLocation(char *loc)
     if (RegQueryValueEx(pKey, "Path", NULL, NULL, NULL, &dwSize) ==
         ERROR_SUCCESS)
     {
-        //allocate memory for the buffer for the value
-        szValue = (unsigned char *)malloc(dwSize);
+        //allocate memory for the buffer for the value (+1 for guaranteed NUL)
+        szValue = (unsigned char *)malloc(dwSize + 1);
 
         if (szValue not_eq NULL)
         {
@@ -637,10 +651,12 @@ char *GetDllLocation(char *loc)
             if (RegQueryValueEx(pKey, "Path", NULL, NULL, szValue, &dwSize) ==
                 ERROR_SUCCESS)
             {
-                //everything worked
-                // RegCloseKey(pKey);
-
+                szValue[dwSize] = '\0';
                 retval = (char *)szValue;
+            }
+            else
+            {
+                free(szValue);
             }
         }
     }
@@ -705,9 +721,10 @@ void TrackIR::InitTrackIR(HWND application_window)
     //**********************************************************************
     // Initialize the NPClient interface
     //*********************************************************************/
-    TEST_RESULT("NPClient_Init", NPClient_Init(gcsDLLPath))
-
-    free(gcsDLLPath); // uuurgh.. does this work ?
+    NPRESULT initRes = NPClient_Init(gcsDLLPath);
+    free(gcsDLLPath);
+    gcsDLLPath = NULL;
+    TEST_RESULT("NPClient_Init", initRes)
 
     //**********************************************************************
     // Register the app's window handle
@@ -783,4 +800,19 @@ void TrackIR::ExitTrackIR()
     NP_StopDataTransmission();
     NP_StartCursor();
     NP_UnregisterWindowHandle();
+    if (ghNPClientDLL)
+    {
+        FreeLibrary(ghNPClientDLL);
+        ghNPClientDLL = NULL;
+        gpfNP_RegisterWindowHandle = NULL;
+        gpfNP_UnregisterWindowHandle = NULL;
+        gpfNP_RegisterProgramProfileID = NULL;
+        gpfNP_QueryVersion = NULL;
+        gpfNP_RequestData = NULL;
+        gpfNP_GetData = NULL;
+        gpfNP_StartCursor = NULL;
+        gpfNP_StopCursor = NULL;
+        gpfNP_StartDataTransmission = NULL;
+        gpfNP_StopDataTransmission = NULL;
+    }
 }
