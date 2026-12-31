@@ -95,6 +95,7 @@ cbuffer cbViewStereo : register(b5)
 #define FF_BINDLESS     (1u << 19)  // Artscout - 2026 (#107): sample the base texture from the resident heap by
                                     // the per-vertex slot instead of t0. Set only by DrawTerrainMeshBindless;
                                     // same bit as FF_BINDLESS in the Vulkan shader and in ffstatemap.h.
+#define FF_NORMALMAP    (1u << 20)  // Tangent-space normal map bound on slot 1 (gTex1) for object shading.
 #define FF_NVG          (1u << 16)  // Artscout - 2026: #97 night-vision goggles -- recolor the fully-composed world
                                     // colour to green phosphor + tube gain. Set on the WORLD passes (terrain/objects/
                                     // cockpit/sky) when NVG is on, so everything seen through the goggles goes green.
@@ -256,6 +257,7 @@ struct VSOut
     // #13: which view this replica is, for indexing the scene-depth array slice in the PS. nointerpolation --
     // it is a per-draw/per-view constant, not something to blend across the triangle.
     nointerpolation uint ViewId : TEXCOORD5;
+    float3 WNorm  : TEXCOORD7;
 #if FF_BINDLESS_OK
     // Artscout - 2026 (#107): the tile slot, flat -- it is per vertex of a tile, not something to blend.
     nointerpolation uint TexIndex : TEXCOORD6;
@@ -299,6 +301,7 @@ VSOut VS_Screen(VSInScreen i)
     o.FogF = (gFlags & FF_FOG) ? ComputeFog(wv) : 1.0f;
     o.Spec = float3(0, 0, 0);   // screen/2D path with no specular (otherwise the PS adds garbage)
     o.WPos = float3(0, 0, 0);   // #13: no world position in the 2D path (FF_CLOUD never runs here)
+    o.WNorm = float3(0, 0, -1);
     o.ViewId = 0;
 #if FF_BINDLESS_OK
     o.TexIndex = 0xFFFFFFFFu;   // #107: the 2D path has no tile slot -- the PS falls back to t0
@@ -318,6 +321,10 @@ VSOut ObjectVSCore(VSInObject i, float4x4 wmat, float4x4 vmat, float4x4 pmat, fl
     float4 viewPos  = mul(worldPos, vmat);
     o.Pos = mul(viewPos, pmat);
     o.WPos = worldPos.xyz;   // #13 camera-relative world pos -> the PS reconstructs the view ray for FF_CLOUD
+    {
+        float3 wn = mul(i.Normal, (float3x3)wmat);
+        o.WNorm = (dot(wn, wn) > 1e-8f) ? normalize(wn) : float3(0.0f, 0.0f, -1.0f);
+    }
     o.ViewId = 0;            // #13 overridden by VS_ObjectVI; the flat path renders one view into slice 0
 #if FF_BINDLESS_OK
     o.TexIndex = i.TexIndex; // #107 tile slot, carried through untouched
@@ -1792,11 +1799,48 @@ float4 PS_Main(VSOut i) : SV_Target
         // Terrain multitexture (day/night): D3D7 STATE_MULTITEXTURE stage1 =
         // CURRENT ADD TEXTURE -> (day*diffuse) + night. Previously a multiply
         // (c *= night) -> day * dark_night = BLACK ground. Now an add.
-        if (gFlags & FF_TEXTURE1)
+        if ((gFlags & FF_TEXTURE1) && !(gFlags & FF_NORMALMAP))
             c.rgb += gTex1.Sample(gSamp1, i.Uv1).rgb;
 
         if (gFlags & FF_MODULATE2X)
             c.rgb *= 2.0f;
+    }
+
+    // Tangent-space normal map relief + subtle per-pixel sheen (gTex1).
+    if ((gFlags & FF_NORMALMAP) && (gFlags & FF_LIGHTING) &&
+        !(gFlags & FF_AFTERBURNER) && !(gFlags & FF_EMISSIVE) &&
+        !(gFlags & FF_FULLBRIGHT))
+    {
+        float3 N = (dot(i.WNorm, i.WNorm) > 1e-8f) ? normalize(i.WNorm)
+                                                   : float3(0.0f, 0.0f, -1.0f);
+        float3 dp1 = ddx(i.WPos);
+        float3 dp2 = ddy(i.WPos);
+        float2 duv1 = ddx(i.Uv0);
+        float2 duv2 = ddy(i.Uv0);
+        float3 dp2perp = cross(dp2, N);
+        float3 dp1perp = cross(N, dp1);
+        float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+        float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+        float invmax = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-8f));
+        float3 nMap = gTex1.Sample(gSamp1, i.Uv0).xyz * 2.0f - 1.0f;
+        float3 Np = normalize(T * (nMap.x * invmax) +
+                              B * (nMap.y * invmax) +
+                              N * max(nMap.z, 0.15f));
+        if (gNumLights > 0)
+        {
+            GpuLight L0 = gLights[0];
+            float3 Ls = (L0.Params.y < 0.5f) ? -normalize(L0.Direction.xyz)
+                                             : normalize(L0.Position.xyz - i.WPos);
+            float baseNdL = max(dot(N, Ls), 0.0f);
+            float pertNdL = max(dot(Np, Ls), 0.0f);
+            float relief = clamp(1.0f + (pertNdL - baseNdL) * 0.85f, 0.55f, 1.45f);
+            c.rgb *= relief;
+
+            float3 V = normalize(gCameraPos.xyz - i.WPos);
+            float3 H = normalize(Ls + V);
+            float sp = pow(max(dot(Np, H), 0.0f), 28.0f) * 0.14f;
+            c.rgb += L0.Color.rgb * sp;
+        }
     }
 
     // #49 afterburner warm recolor (reference real_af.png): map the plume texture brightness to a
@@ -2035,7 +2079,7 @@ float4 PS_PerSample(VSOutSample i, uint sIdx : SV_SampleIndex) : SV_Target
 {
     VSOut o;
     o.Pos = i.Pos; o.Color = i.Color; o.Uv0 = i.Uv0; o.Uv1 = i.Uv1; o.FogF = i.FogF; o.Spec = i.Spec;
-    o.WPos = float3(0, 0, 0); o.ViewId = 0;   // #13: unused here (FF_CLOUD never runs on the per-sample path),
+    o.WPos = float3(0, 0, 0); o.WNorm = float3(0, 0, -1); o.ViewId = 0; // #13: unused here (FF_CLOUD/FF_NORMALMAP never run on per-sample path),
                                               // but VSOut must be fully initialised before PS_Main reads it.
     return PS_Main(o);
 }

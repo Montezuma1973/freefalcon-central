@@ -131,7 +131,7 @@ struct VulkanRenderer::Impl
     float matSpec[4] = {0, 0, 0, 0};
     bool alphaTest = false;
     bool emissive = false, afterburner = false, cockpitPass = false,
-         irGrey = false, nvg = false, fullBright = false;
+         irGrey = false, nvg = false, fullBright = false, normalMap = false;
     bool texColorDiffuse = false, forcePerSample = false;
     bool skyNoFog =
         false; // #15: BeginSkyPass sets this to suppress FF_FOG for the dome WITHOUT zeroing the fog range
@@ -1086,7 +1086,10 @@ static VkPipeline GetScreenPipe(VulkanRenderer::Impl* m,
 
     VkPipelineMultisampleStateCreateInfo ms{
         VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    ms.rasterizationSamples =
+        (rp == (VkRenderPass)m->backend->GetSceneRenderPass()) ?
+            (VkSampleCountFlagBits)m->backend->SceneSampleCount() :
+            VK_SAMPLE_COUNT_1_BIT;
 
     VkPipelineDepthStencilStateCreateInfo ds{
         VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
@@ -1323,7 +1326,10 @@ VkRenderPass sceneRp =
     rs.depthBiasEnable = VK_TRUE;
     VkPipelineMultisampleStateCreateInfo ms{
         VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    ms.rasterizationSamples =
+        (rtt || tail || menu) ?
+            VK_SAMPLE_COUNT_1_BIT :
+            (VkSampleCountFlagBits)m->backend->SceneSampleCount();
     VkPipelineDepthStencilStateCreateInfo ds{
         VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     ds.depthTestEnable = depthTest ? VK_TRUE : VK_FALSE;
@@ -1502,7 +1508,8 @@ static bool EnsureParticlePipe(VulkanRenderer::Impl* m)
     rs.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo ms{
         VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    ms.rasterizationSamples =
+        (VkSampleCountFlagBits)m->backend->SceneSampleCount();
     VkPipelineDepthStencilStateCreateInfo ds{
         VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     ds.depthTestEnable = VK_TRUE;
@@ -1980,6 +1987,10 @@ void VulkanRenderer::SetFullBright(bool on)
 {
     m->fullBright = on;
 }
+void VulkanRenderer::SetNormalMapEnabled(bool on)
+{
+    m->normalMap = on;
+}
 void VulkanRenderer::SetTexColorDiffuse(bool on)
 {
     m->texColorDiffuse = on;
@@ -2195,6 +2206,7 @@ void VulkanRenderer::BeginObjectPass()
     VkBeginScenePass(m);
     m->inObjectPass = true;
     m->drawLit = true;
+    m->normalMap = false;
     m->blend = BLEND_OPAQUE;
     m->depthWrite = true;
     m->depthTest = true;
@@ -2555,7 +2567,8 @@ float SceneTimeSec()
 
 static void RecordObjectDraw(VulkanRenderer::Impl* m, VkPipeline pipe,
                              VkBuffer vb, VkDeviceSize vboOff, bool indexed,
-                             VkDeviceSize iboOff, int count, int firstVertex)
+                             VkDeviceSize iboOff, int count, int firstVertex,
+                             bool idx32 = false)
 {
     if (!m->curCmd || !pipe || !vb)
         return;
@@ -2673,6 +2686,8 @@ static void RecordObjectDraw(VulkanRenderer::Impl* m, VkPipeline pipe,
         gf |= FF_NVG;
     if (m->fullBright)
         gf |= FF_FULLBRIGHT;
+    if (m->normalMap && m->boundTex[1])
+        gf |= FF_NORMALMAP;
     if (m->fogEnd > m->fogStart && !m->cockpitPass && !m->skyNoFog)
         gf |=
             FF_FOG; // fog world/terrain, never the cockpit interior or the sky dome
@@ -2817,7 +2832,8 @@ static void RecordObjectDraw(VulkanRenderer::Impl* m, VkPipeline pipe,
     if (indexed)
     {
         vkCmdBindIndexBuffer(m->curCmd, m->idxBuf[m->frame], iboOff,
-                             VK_INDEX_TYPE_UINT16);
+                             idx32 ? VK_INDEX_TYPE_UINT32 :
+                                     VK_INDEX_TYPE_UINT16);
         vkCmdDrawIndexed(m->curCmd, (uint32_t)count, 1, 0, firstVertex, 0);
     }
     else
@@ -3523,8 +3539,10 @@ static VkPipeline EnsureMeshPipeline(VulkanRenderer::Impl* m, int cbBytes)
 
     VkPipelineMultisampleStateCreateInfo msaa{
         VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    // The Vulkan scene target is single-sampled (no MSAA path here yet).
-    msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    msaa.rasterizationSamples =
+        (rtt || tail || menu) ?
+            VK_SAMPLE_COUNT_1_BIT :
+            (VkSampleCountFlagBits)m->backend->SceneSampleCount();
 
     VkPipelineDepthStencilStateCreateInfo dss{
         VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
@@ -4293,6 +4311,72 @@ void VulkanRenderer::DrawObjectIndexed(int primType, void* vbHandle,
     memcpy((uint8_t*)m->idxMap[m->frame] + m->idxUsed, indices, ibytes);
     m->idxUsed += ibytes;
     RecordObjectDraw(m, pipe, vb, 0, true, iboOff, indexCount, baseVertex);
+}
+
+void* VulkanRenderer::CreateStaticVB(const void* data, int byteSize)
+{
+    if (!g_pVulkanVbManager || !data || byteSize <= 0)
+        return nullptr;
+    return (void*)g_pVulkanVbManager->Create(data, (size_t)byteSize);
+}
+
+void VulkanRenderer::DestroyStaticVB(void* vbHandle)
+{
+    if (!g_pVulkanVbManager || !vbHandle)
+        return;
+    g_pVulkanVbManager->Destroy((VulkanVb*)vbHandle);
+}
+
+void VulkanRenderer::DrawObjectIndexed32(int primType, void* vbHandle,
+                                         int /*stride*/, int baseVertex,
+                                         const unsigned int* indices,
+                                         int indexCount)
+{
+    if (!m->curCmd || !vbHandle || !indices || indexCount <= 0)
+        return;
+    VkPipeline pipe = StateObjPipe(m, TopoOfPrimType(primType));
+    if (!pipe)
+        return;
+    const VulkanVb* vbo = (const VulkanVb*)vbHandle;
+    VkBuffer vb = (VkBuffer)vbo->buffer;
+
+    // Expand to non-indexed when drawing into an off-screen RTT (Tactical Reference, Loadout, sensors).
+    if (m->backend->IsRttActive() && !m->backend->IsMenuActive() &&
+        !m->backend->IsTailActive())
+    {
+        if (!vbo->shadow.empty())
+        {
+            const uint32_t stride = 40; // ObjV
+            const uint32_t n = (uint32_t)indexCount;
+            const uint32_t vbytes = n * stride;
+            if (m->dynVbUsed + vbytes > (uint32_t)kDynVbBytes)
+                return;
+            const size_t maxVert = vbo->shadow.size() / stride;
+            uint8_t* dst = (uint8_t*)m->dynVbMap[m->frame] + m->dynVbUsed;
+            for (uint32_t i = 0; i < n; ++i)
+            {
+                const size_t src = (size_t)baseVertex + (size_t)indices[i];
+                if (src >= maxVert)
+                    return;
+                memcpy(dst + (size_t)i * stride,
+                       vbo->shadow.data() + src * stride, stride);
+            }
+            VkDeviceSize vboOff = m->dynVbUsed;
+            m->dynVbUsed += vbytes;
+            RecordObjectDraw(m, pipe, m->dynVb[m->frame], vboOff, false, 0,
+                             (int)n, 0);
+            return;
+        }
+    }
+
+    const uint32_t alignedOff = (m->idxUsed + 3u) & ~3u;
+    const uint32_t ibytes = (uint32_t)indexCount * 4u;
+    if (alignedOff + ibytes > (uint32_t)kDynVbBytes)
+        return;
+    memcpy((uint8_t*)m->idxMap[m->frame] + alignedOff, indices, ibytes);
+    m->idxUsed = alignedOff + ibytes;
+    RecordObjectDraw(m, pipe, vb, 0, true, (VkDeviceSize)alignedOff, indexCount,
+                     baseVertex, true);
 }
 // The non-indexed object draw. Despite the name this is NOT always a strip: dxengine routes D3D3PT_POINTLIST here
 // (see dxengine.cpp ":822"), and it used to be hardwired to TRIANGLE_STRIP -- so a point cloud came out as triangles.

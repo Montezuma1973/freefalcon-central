@@ -367,6 +367,7 @@
     <ClCompile Include="DXLightEngine.cpp" />
     <ClCompile Include="DXTools.cpp" />
     <ClCompile Include="DXVbManager.cpp" />
+    <ClCompile Include="glbmodel.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="D3D12Backend.h" />
@@ -382,6 +383,7 @@
     <ClInclude Include="DXLightEngine.h" />
     <ClInclude Include="DXTools.h" />
     <ClInclude Include="DXVbManager.h" />
+    <ClInclude Include="glbmodel.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="packages.config" />

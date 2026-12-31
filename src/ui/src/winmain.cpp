@@ -83,6 +83,8 @@
 #include "falcsnd/psound.h"
 #include "falcsnd/voicemapper.h"
 #include "falcsnd/winampfrontend.h"
+
+static int s_cliMsaaOverride = -1; // -1 = follow display.xml, 0 = -nomsaa/-legacygfx, 1 = -msaa
 #include "graphics/include/drawparticlesys.h"
 #include "graphics/include/imagebuf.h"
 #include "graphics/include/texbank.h"
@@ -701,7 +703,8 @@ signed int PASCAL handle_WinMain(HINSTANCE h_instance,
         g_bUseVulkan = (DisplayOptions.nRenderer == 1);
         g_bUseOpenXR = DisplayOptions.bUseOpenXR;
         g_bUseQuadViews = DisplayOptions.bUseQuadViews;
-        g_bMsaaEnable = DisplayOptions.bMsaaEnable;
+        g_bMsaaEnable = (s_cliMsaaOverride >= 0) ? (s_cliMsaaOverride != 0) :
+                                                   DisplayOptions.bMsaaEnable;
         g_nMsaaSamples = DisplayOptions.nMsaaSamples;
         g_nVrResolutionScale = DisplayOptions.nVrResolutionScale;
         g_bAnisoEnable =
@@ -1237,6 +1240,61 @@ void ParseCommandLine(LPSTR cmdLine)
                 extern bool g_bForceExportJson;
                 g_bExportJson = false;
                 g_bForceExportJson = false;
+            }
+
+            if (stricmp(arg, "-legacygfx") == 0)
+            {
+                extern bool g_bUseHdTextures;
+                extern bool g_bUseNormalMaps;
+                extern bool g_bUseGlbModels;
+                extern bool g_bMsaaEnable;
+                g_bUseHdTextures = false;
+                g_bUseNormalMaps = false;
+                g_bUseGlbModels = false;
+                g_bMsaaEnable = false;
+                s_cliMsaaOverride = 0;
+            }
+            if (stricmp(arg, "-nohdtex") == 0)
+            {
+                extern bool g_bUseHdTextures;
+                g_bUseHdTextures = false;
+            }
+            if (stricmp(arg, "-hdtex") == 0)
+            {
+                extern bool g_bUseHdTextures;
+                g_bUseHdTextures = true;
+            }
+            if (stricmp(arg, "-nonormalmaps") == 0)
+            {
+                extern bool g_bUseNormalMaps;
+                g_bUseNormalMaps = false;
+            }
+            if (stricmp(arg, "-normalmaps") == 0)
+            {
+                extern bool g_bUseNormalMaps;
+                g_bUseNormalMaps = true;
+            }
+            if (stricmp(arg, "-noglb") == 0)
+            {
+                extern bool g_bUseGlbModels;
+                g_bUseGlbModels = false;
+            }
+            if (stricmp(arg, "-glb") == 0)
+            {
+                extern bool g_bUseGlbModels;
+                g_bUseGlbModels = true;
+            }
+            if (stricmp(arg, "-nomsaa") == 0)
+            {
+                extern bool g_bMsaaEnable;
+                g_bMsaaEnable = false;
+                s_cliMsaaOverride = 0;
+            }
+            if (stricmp(arg, "-msaa") == 0)
+            {
+                extern bool g_bMsaaEnable;
+                g_bMsaaEnable = true;
+                s_cliMsaaOverride = 1;
             }
 
             if (not stricmp(arg, "-norudder"))

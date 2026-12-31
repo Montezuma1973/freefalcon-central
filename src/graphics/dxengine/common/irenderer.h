@@ -279,6 +279,26 @@ public:
     {
         return false;
     }
+
+    // Toggle tangent-space normal map sampling from slot 1 (gTex1) on the object pass.
+    virtual void SetNormalMapEnabled(bool /*on*/)
+    {
+    }
+
+    // Static GPU vertex buffer + 32-bit indexed object draw for external glTF (.glb) meshes.
+    virtual void* CreateStaticVB(const void* /*data*/, int /*byteSize*/)
+    {
+        return 0;
+    }
+    virtual void DestroyStaticVB(void* /*vbHandle*/)
+    {
+    }
+    virtual void DrawObjectIndexed32(int /*primType*/, void* /*vbHandle*/,
+                                     int /*stride*/, int /*baseVertex*/,
+                                     const unsigned int* /*indices*/,
+                                     int /*indexCount*/)
+    {
+    }
 };
 
 // The active renderer (D3D11Renderer or, later, D3D12Renderer). Set in DXContext::Init.

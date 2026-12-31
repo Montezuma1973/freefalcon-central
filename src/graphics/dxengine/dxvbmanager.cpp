@@ -5,6 +5,7 @@
 #include "../include/objectinstance.h"
 #include "dxengine.h"
 #include "dxvbmanager.h"
+#include "glbmodel.h"
 #include "dxtools.h"
 // Artscout - 2026: the retired D3D11 mirror VB (VbD3D11, ID3D11Buffer*) is always NULL under D3D12, but the
 // cleanup paths still spell VbD3D11->Release() -- which needs the COMPLETE ID3D11Buffer type. So <d3d11.h> is
@@ -301,6 +302,8 @@ void CDXVbManager::Release(void)
     // FRB - Reduced number from 16384 to the number of LODs in KO.dxh
     for (int i = 0; i < TheObjectLODsCount; i++)
         ReleaseModel(i);
+
+    TheGlbManager.Release();
 
     // Release all vertex Buffers
     for (int i = 0; i < MAX_VERTEX_BUFFERS; i++)

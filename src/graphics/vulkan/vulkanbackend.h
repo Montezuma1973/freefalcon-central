@@ -157,6 +157,8 @@ public:
     bool BlitTexToXrImage(void* dstImage, void* srcTexHandle, int w, int h);
     unsigned long long GetSceneRenderPass()
         const; // VkRenderPass (as u64) for VulkanRenderer pipelines
+    int SceneSampleCount()
+        const; // Active MSAA sample count for GetSceneRenderPass() (1 when off)
     unsigned long long RttRenderPass()
         const; // VkRenderPass of the RTT pass (swapchain-compatible)
     int SceneViews() const;

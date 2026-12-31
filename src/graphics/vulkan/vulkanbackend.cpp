@@ -308,6 +308,10 @@ struct VulkanBackend::Impl
     VkImage sceneColor = VK_NULL_HANDLE;
     VkDeviceMemory sceneColorMem = VK_NULL_HANDLE;
     VkImageView sceneColorView = VK_NULL_HANDLE;
+    int sceneSamples = 1;
+    VkImage sceneMsaaColor = VK_NULL_HANDLE;
+    VkDeviceMemory sceneMsaaColorMem = VK_NULL_HANDLE;
+    VkImageView sceneMsaaColorView = VK_NULL_HANDLE;
     VkImage sceneDepth = VK_NULL_HANDLE;
     VkDeviceMemory sceneDepthMem = VK_NULL_HANDLE;
     VkImageView sceneDepthView = VK_NULL_HANDLE;
@@ -1787,6 +1791,12 @@ void VulkanBackend::Release()
         vkDestroyImage(m->device, m->sceneColor, nullptr);
     if (m->sceneColorMem)
         FF_VmaFree((void*)m->sceneColorMem);
+    if (m->sceneMsaaColorView)
+        vkDestroyImageView(m->device, m->sceneMsaaColorView, nullptr);
+    if (m->sceneMsaaColor)
+        vkDestroyImage(m->device, m->sceneMsaaColor, nullptr);
+    if (m->sceneMsaaColorMem)
+        FF_VmaFree((void*)m->sceneMsaaColorMem);
     if (m->sceneDepthView)
         vkDestroyImageView(m->device, m->sceneDepthView, nullptr);
     if (m->sceneDepth)
@@ -1814,6 +1824,10 @@ void VulkanBackend::Release()
     m->sceneColorView = VK_NULL_HANDLE;
     m->sceneColor = VK_NULL_HANDLE;
     m->sceneColorMem = VK_NULL_HANDLE;
+    m->sceneMsaaColorView = VK_NULL_HANDLE;
+    m->sceneMsaaColor = VK_NULL_HANDLE;
+    m->sceneMsaaColorMem = VK_NULL_HANDLE;
+    m->sceneSamples = 1;
     m->sceneDepthView = VK_NULL_HANDLE;
     m->sceneDepth = VK_NULL_HANDLE;
     m->sceneDepthMem = VK_NULL_HANDLE;
@@ -2957,6 +2971,11 @@ unsigned long long VulkanBackend::GetSceneRenderPass() const
 {
     return m ? (unsigned long long)m->sceneRenderPass : 0ull;
 }
+
+int VulkanBackend::SceneSampleCount() const
+{
+    return (m && m->sceneSamples > 1) ? m->sceneSamples : 1;
+}
 // #104: the RTT pass, for pipelines that draw into a bound RTT. It is built swapchain-COMPATIBLE on purpose (same
 // attachments and dependencies), so the screen pipeline variant keyed to the swapchain pass is bindable inside it.
 unsigned long long VulkanBackend::RttRenderPass() const
@@ -2993,6 +3012,22 @@ static void DestroySceneTarget(VulkanBackend::Impl* m)
         FF_VmaFree((void*)m->sceneColorMem);
         m->sceneColorMem = VK_NULL_HANDLE;
     }
+    if (m->sceneMsaaColorView)
+    {
+        vkDestroyImageView(m->device, m->sceneMsaaColorView, nullptr);
+        m->sceneMsaaColorView = VK_NULL_HANDLE;
+    }
+    if (m->sceneMsaaColor)
+    {
+        vkDestroyImage(m->device, m->sceneMsaaColor, nullptr);
+        m->sceneMsaaColor = VK_NULL_HANDLE;
+    }
+    if (m->sceneMsaaColorMem)
+    {
+        FF_VmaFree((void*)m->sceneMsaaColorMem);
+        m->sceneMsaaColorMem = VK_NULL_HANDLE;
+    }
+    m->sceneSamples = 1;
     if (m->sceneDepthView)
     {
         vkDestroyImageView(m->device, m->sceneDepthView, nullptr);
@@ -3018,7 +3053,8 @@ static void DestroySceneTarget(VulkanBackend::Impl* m)
 static bool MakeArrayImage(VulkanBackend::Impl* m, VkFormat fmt, int w, int h,
                            int layers, VkImageUsageFlags usage,
                            VkImageAspectFlags aspect, VkImage& img,
-                           VkDeviceMemory& mem, VkImageView& view)
+                           VkDeviceMemory& mem, VkImageView& view,
+                           VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT)
 {
     VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ci.imageType = VK_IMAGE_TYPE_2D;
@@ -3026,7 +3062,7 @@ static bool MakeArrayImage(VulkanBackend::Impl* m, VkFormat fmt, int w, int h,
     ci.extent = {(uint32_t)w, (uint32_t)h, 1};
     ci.mipLevels = 1;
     ci.arrayLayers = (uint32_t)layers;
-    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.samples = samples;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
     ci.usage = usage;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -3155,6 +3191,26 @@ static bool BuildTailTarget(VulkanBackend::Impl* m, int w, int h, int nViews,
     return true;
 }
 
+static int ResolveVulkanMsaaSamples(VulkanBackend::Impl* m, int nViews)
+{
+    extern bool g_bMsaaEnable;
+    extern int g_nMsaaSamples;
+    if (!g_bMsaaEnable || g_nMsaaSamples <= 1 || nViews > 1 || !m || !m->phys)
+        return 1;
+    VkPhysicalDeviceProperties pp{};
+    vkGetPhysicalDeviceProperties(m->phys, &pp);
+    VkSampleCountFlags sup = pp.limits.framebufferColorSampleCounts &
+                             pp.limits.framebufferDepthSampleCounts;
+    const int want = g_nMsaaSamples;
+    if (want >= 8 && (sup & VK_SAMPLE_COUNT_8_BIT))
+        return 8;
+    if (want >= 4 && (sup & VK_SAMPLE_COUNT_4_BIT))
+        return 4;
+    if (want >= 2 && (sup & VK_SAMPLE_COUNT_2_BIT))
+        return 2;
+    return 1;
+}
+
 bool VulkanBackend::EnsureSceneTarget(int perViewW, int perViewH, int nViews)
 {
     if (!IsValid() || perViewW <= 0 || perViewH <= 0)
@@ -3163,12 +3219,14 @@ bool VulkanBackend::EnsureSceneTarget(int perViewW, int perViewH, int nViews)
         nViews = 1;
     if (nViews > 4)
         nViews = 4;
+    const int wantSamples = ResolveVulkanMsaaSamples(m, nViews);
     // #107 PERF: keep a MAX-sized, reused scene target and render into its top-left [0,0,perViewW,perViewH] sub-rect
     // (SetSceneRenderSize -> BeginSceneMultiview/BeginTailView sub-rect viewport -> the sub-rect blit in
     // BlitSceneToXrImages, all already sub-rect-aware). Quad alternates periphery<->focus size every group; the old
     // exact-size test recreated the target (with a full vkDeviceWaitIdle) twice per frame. Reuse whenever the existing
-    // target is BIG ENOUGH for this view (same nViews); grow only for a LARGER view, and never shrink.
-    if (m->sceneColor && m->sceneViews == nViews && m->sceneW >= perViewW &&
+    // target is BIG ENOUGH for this view (same nViews and MSAA count); grow only for a LARGER view, and never shrink.
+    if (m->sceneColor && m->sceneViews == nViews &&
+        m->sceneSamples == wantSamples && m->sceneW >= perViewW &&
         m->sceneH >= perViewH)
         return true; // big enough -> render the sub-rect, no recreate (no device drain)
 
@@ -3184,12 +3242,13 @@ bool VulkanBackend::EnsureSceneTarget(int perViewW, int perViewH, int nViews)
     }
 
     vkDeviceWaitIdle(m->device);
-    // #107: the render pass depends only on format + view mask (nViews), NOT size. KEEP it across pure size changes so
+    // #107: the render pass depends only on format + view mask (nViews) + MSAA samples, NOT size. KEEP it across pure size changes so
     // the pipelines built against it survive -- in quad the per-eye periphery<->focus size alternation would otherwise
     // recreate the pass every eye, and PurgePipelinesIfScenePassChanged destroyed+rebuilt EVERY pipeline twice a frame
-    // (and crashed inside the purge). Recreate the pass ONLY when nViews changes; images+framebuffer track the size.
-    const bool keepPass =
-        (m->sceneViews == nViews) && (m->sceneRenderPass != VK_NULL_HANDLE);
+    // (and crashed inside the purge). Recreate the pass ONLY when nViews or MSAA samples change; images+framebuffer track the size.
+    const bool keepPass = (m->sceneViews == nViews) &&
+                          (m->sceneSamples == wantSamples) &&
+                          (m->sceneRenderPass != VK_NULL_HANDLE);
     DestroyTailTarget(
         m); // #107 Option 2: tail views alias sceneColor/sceneDepth -> free before recreating them
     DestroyXrBlitSrcViews(m); // the XR blit's per-layer views alias it too
@@ -3212,6 +3271,21 @@ bool VulkanBackend::EnsureSceneTarget(int perViewW, int perViewH, int nViews)
     {
         FF_VmaFree((void*)m->sceneColorMem);
         m->sceneColorMem = VK_NULL_HANDLE;
+    }
+    if (m->sceneMsaaColorView)
+    {
+        vkDestroyImageView(m->device, m->sceneMsaaColorView, nullptr);
+        m->sceneMsaaColorView = VK_NULL_HANDLE;
+    }
+    if (m->sceneMsaaColor)
+    {
+        vkDestroyImage(m->device, m->sceneMsaaColor, nullptr);
+        m->sceneMsaaColor = VK_NULL_HANDLE;
+    }
+    if (m->sceneMsaaColorMem)
+    {
+        FF_VmaFree((void*)m->sceneMsaaColorMem);
+        m->sceneMsaaColorMem = VK_NULL_HANDLE;
     }
     if (m->sceneDepthView)
     {
@@ -3236,51 +3310,81 @@ bool VulkanBackend::EnsureSceneTarget(int perViewW, int perViewH, int nViews)
     m->sceneW = perViewW;
     m->sceneH = perViewH;
     m->sceneViews = nViews;
+    m->sceneSamples = wantSamples;
+    const VkSampleCountFlagBits vkSamples = (VkSampleCountFlagBits)wantSamples;
 
     if (!MakeArrayImage(m, m->sceneFormat, perViewW, perViewH, nViews,
                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                             VK_IMAGE_USAGE_SAMPLED_BIT |
                             VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                         VK_IMAGE_ASPECT_COLOR_BIT, m->sceneColor,
-                        m->sceneColorMem, m->sceneColorView))
+                        m->sceneColorMem, m->sceneColorView,
+                        VK_SAMPLE_COUNT_1_BIT))
         return false;
+    if (wantSamples > 1)
+    {
+        if (!MakeArrayImage(m, m->sceneFormat, perViewW, perViewH, nViews,
+                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
+                            VK_IMAGE_ASPECT_COLOR_BIT, m->sceneMsaaColor,
+                            m->sceneMsaaColorMem, m->sceneMsaaColorView,
+                            vkSamples))
+            return false;
+    }
     if (!MakeArrayImage(m, m->depthFormat, perViewW, perViewH, nViews,
                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
                         DepthAspect(m), m->sceneDepth, m->sceneDepthMem,
-                        m->sceneDepthView))
+                        m->sceneDepthView, vkSamples))
         return false;
 
     // multiview render pass: one draw -> all N layers, shader selects per-view matrix by gl_ViewIndex. Built only when
-    // it does not already exist for this nViews (kept across pure size changes -- see keepPass above).
+    // it does not already exist for this nViews/MSAA (kept across pure size changes -- see keepPass above).
     if (!keepPass)
     {
         VkAttachmentDescription color{};
         color.format = m->sceneFormat;
-        color.samples = VK_SAMPLE_COUNT_1_BIT;
+        color.samples = vkSamples;
         color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        color.storeOp = (wantSamples > 1) ? VK_ATTACHMENT_STORE_OP_DONT_CARE :
+                                            VK_ATTACHMENT_STORE_OP_STORE;
         color.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         color.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        color.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        color.finalLayout =
+            (wantSamples > 1) ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL :
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         VkAttachmentDescription depth{};
         depth.format = m->depthFormat;
-        depth.samples = VK_SAMPLE_COUNT_1_BIT;
+        depth.samples = vkSamples;
         depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         depth.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
         depth.stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE; // #76
         depth.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         depth.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        VkAttachmentDescription resolve{};
+        resolve.format = m->sceneFormat;
+        resolve.samples = VK_SAMPLE_COUNT_1_BIT;
+        resolve.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        resolve.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        resolve.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        resolve.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        resolve.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        resolve.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
         VkAttachmentReference colorRef{
             0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
         VkAttachmentReference depthRef{
             1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+        VkAttachmentReference resolveRef{
+            2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
         VkSubpassDescription sub{};
         sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
         sub.colorAttachmentCount = 1;
         sub.pColorAttachments = &colorRef;
         sub.pDepthStencilAttachment = &depthRef;
+        if (wantSamples > 1)
+            sub.pResolveAttachments = &resolveRef;
 
         const uint32_t viewMask =
             (nViews >= 32) ? 0xFFFFFFFFu : ((1u << nViews) - 1u);
@@ -3291,13 +3395,13 @@ bool VulkanBackend::EnsureSceneTarget(int perViewW, int perViewH, int nViews)
         mv.correlationMaskCount = 1;
         mv.pCorrelationMasks = &viewMask;
 
-        VkAttachmentDescription atts[2] = {color, depth};
+        VkAttachmentDescription atts[3] = {color, depth, resolve};
         VkRenderPassCreateInfo rp{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
         rp.pNext =
             m->multiviewOk ?
                 &mv :
                 nullptr; // without multiview support, a 1-view pass still works
-        rp.attachmentCount = 2;
+        rp.attachmentCount = (wantSamples > 1) ? 3u : 2u;
         rp.pAttachments = atts;
         rp.subpassCount = 1;
         rp.pSubpasses = &sub;
@@ -3306,10 +3410,12 @@ bool VulkanBackend::EnsureSceneTarget(int perViewW, int perViewH, int nViews)
             return false;
     }
 
-    VkImageView fbAtts[2] = {m->sceneColorView, m->sceneDepthView};
+    VkImageView fbAtts[3] = {
+        (wantSamples > 1) ? m->sceneMsaaColorView : m->sceneColorView,
+        m->sceneDepthView, m->sceneColorView};
     VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     fb.renderPass = m->sceneRenderPass;
-    fb.attachmentCount = 2;
+    fb.attachmentCount = (wantSamples > 1) ? 3u : 2u;
     fb.pAttachments = fbAtts;
     fb.width = (uint32_t)perViewW;
     fb.height = (uint32_t)perViewH;
@@ -3320,14 +3426,16 @@ bool VulkanBackend::EnsureSceneTarget(int perViewW, int perViewH, int nViews)
         return false;
 
     // #107 Option 2: (re)build the per-eye tail pass + single-layer framebuffers to match this scene target.
-    if (!BuildTailTarget(m, perViewW, perViewH, nViews, DepthAspect(m)))
+    // Flat desktop MSAA (wantSamples > 1) does not use the VR per-eye tail pass.
+    if (wantSamples == 1 &&
+        !BuildTailTarget(m, perViewW, perViewH, nViews, DepthAspect(m)))
     {
         VKB_LOG("tail target build FAILED\n");
         DestroyTailTarget(m);
     }
 
-    VKB_LOG("scene target: %dx%d x %d views (multiview=%d)\n", perViewW,
-            perViewH, nViews, (int)m->multiviewOk);
+    VKB_LOG("scene target: %dx%d x %d views (multiview=%d, msaa=%dx)\n",
+            perViewW, perViewH, nViews, (int)m->multiviewOk, wantSamples);
     return true;
 }
 

@@ -45,6 +45,9 @@
     <ClCompile Include="DXVbManager.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="glbmodel.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\vulkan\VulkanBackend.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -90,6 +93,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="DXVbManager.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="glbmodel.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="IRenderBackend.h">

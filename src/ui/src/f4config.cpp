@@ -14,6 +14,9 @@
 // Artscout - 2026: #DX12 Phase 1 -- when true DXContext::Init brings up D3D12Backend (and clears g_bUseD3D11
 // so the D3D11 render path stays out). g_bUseD3D12 itself is DEFINED in d3d12backend.cpp. "UseD3D12".
 extern bool g_bUseD3D12;
+extern bool g_bUseHdTextures;
+extern bool g_bUseNormalMaps;
+extern bool g_bUseGlbModels;
 
 // VR: when true (and g_bUseD3D11) DXContext::Init also brings up OpenXRBackend over the
 // D3D11 device. Default OFF -- the flat desktop path is the normal mode and stays available.
@@ -1857,6 +1860,12 @@ static ConfigOption<bool> BoolOpts[] = {
      &g_bVrSwitchGroups}, // Artscout - 2026: collapse multi-position rotaries to one hotspot + cycle
     {"UseD3D12",
      &g_bUseD3D12}, // Artscout - 2026: #DX12 Phase 1 -- bring up D3D12 backend instead of D3D11 (device+present bring-up)
+    {"UseHdTextures",
+     &g_bUseHdTextures}, // Load upscaled DDS from KoreaOBJ_HD/ before KoreaOBJ/ (0 = originals only)
+    {"UseNormalMaps",
+     &g_bUseNormalMaps}, // Sample tangent-space normal maps (*_n.dds / *N.dds) in object shaders
+    {"UseGlbModels",
+     &g_bUseGlbModels}, // Load glTF 2.0 (.glb) overrides from terrdata/objects/models/ (0 = legacy DXM)
     {"VrModelOpaque",
      &g_bVrModelOpaque}, // Artscout - 2026 (VR model): draw hand/controller mesh solid vs see-through
     {"VrHandSkeleton",

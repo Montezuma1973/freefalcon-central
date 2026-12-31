@@ -131,6 +131,53 @@ calibration).
                     when falling back to legacy .dat files.
 
 
+HD TEXTURES, NORMAL MAPS, VULKAN MSAA & glTF 2.0 (.GLB) MODELS
+--------------------------------------------------------------
+This build adds non-destructive high-resolution rendering & model overrides
+while keeping 100% of original FreeFalcon6 files untouched:
+
+1. HD Textures (up to 4K / 8K) & Normal Maps
+   - Loads upscaled textures from terrdata\objects\KoreaOBJ_HD\<id>.dds
+     before falling back to stock terrdata\objects\KoreaOBJ\<id>.dds.
+   - Loads tangent-space normal maps from KoreaOBJ_HD\<id>_n.dds (or
+     <id>N.dds) for screen-space relief & specular shading in both Vulkan
+     and D3D12.
+   - Generate locally with:
+       python tools\models\upscale_dds.py --game-dir C:\FreeFalcon6 --aircraft-and-cockpits
+
+2. Vulkan MSAA
+   - Hardware multisample anti-aliasing (matching display.xml MSAA sample
+     count) for the 3D scene pass on desktop Vulkan.
+
+3. glTF 2.0 (.glb) Sidecar Model Overrides
+   - Loads 32-bit indexed glTF 2.0 binary models from:
+       terrdata\objects\models\lod_<lodId>.glb
+       terrdata\objects\models\parent_<parentId>.glb
+   - Supports unlimited vertex counts, FreeFalcon texture bank slots/liveries,
+     DOF/Switch animations (extras.ffDof*, ffSwitch*), and weapon/pylon slots
+     (extras.ffSlot).
+   - Export/subdivide stock models or round-trip through Blender with:
+       python tools\models\export_dxm_to_glb.py --game-dir C:\FreeFalcon6 --parents 5 --subdivide 1
+
+4. A/B Comparison Flags (Original vs Enhanced)
+   All enhancements are ON by default. To drop back to 100% stock assets &
+   rendering for side-by-side comparison screenshots:
+
+   Command-line flags:
+     -legacygfx       Master switch: disables ALL four enhancements below
+                      (HD textures, normal maps, glTF .glb models, and MSAA)
+                      so you get pure original FreeFalcon assets/rendering.
+     -nohdtex / -hdtex            Disable / enable KoreaOBJ_HD overrides.
+     -nonormalmaps / -normalmaps  Disable / enable normal-map shading.
+     -noglb / -glb                Disable / enable glTF .glb model overrides.
+     -nomsaa / -msaa              Disable / enable MSAA (overrides display.xml).
+
+   FFViper.cfg persistent toggles:
+     set g_bUseHdTextures 0
+     set g_bUseNormalMaps 0
+     set g_bUseGlbModels 0
+
+
 KNOWN REMAINING ISSUES
 ----------------------
 - The FLOT is drawn from a list the campaign sorts along a single axis, so a

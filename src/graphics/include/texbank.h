@@ -86,6 +86,8 @@ public:
         SelectHandle(DWORD_PTR); // Artscout - 2026 (x64): pointer-sized handle
     static DWORD_PTR
     GetHandle(DWORD id); // Artscout - 2026 (x64): returns pointer-sized handle
+    static DWORD_PTR
+    GetNormalHandle(DWORD id); // Returns tangent-space normal map handle if loaded & enabled
 
 
 protected:

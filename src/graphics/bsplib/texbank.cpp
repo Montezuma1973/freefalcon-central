@@ -634,18 +634,29 @@ void TextureBankClass::UnpackPalettizedTexture(DWORD id)
 }
 
 
+extern bool g_bUseHdTextures;
+extern bool g_bUseNormalMaps;
+
 void TextureBankClass::ReadImageDDS(DWORD id)
 {
     DDSURFACEDESC2 ddsd;
     DWORD dwSize, dwMagic;
     char szFile[256];
-    FILE *fp;
+    FILE *fp = NULL;
 
     TexturePool[id].tex.flags = MPR_TI_DDS;
     TexturePool[id].tex.flags and_eq compl MPR_TI_PALETTE;
 
-    sprintf(szFile, "%s/%d.dds", baseName, id);
-    fp = fopen(szFile, "rb");
+    if (g_bUseHdTextures)
+    {
+        sprintf(szFile, "%s_HD/%d.dds", baseName, id);
+        fp = fopen(szFile, "rb");
+    }
+    if (not fp)
+    {
+        sprintf(szFile, "%s/%d.dds", baseName, id);
+        fp = fopen(szFile, "rb");
+    }
 
     // RV - RED - Avoid CTD if a missing texture
     if (not fp)
@@ -694,7 +705,7 @@ void TextureBankClass::ReadImageDDS(DWORD id)
         break;
 
     case MAKEFOURCC('D', 'X', 'T', '3'):
-        TexturePool[id].tex.flags or_eq MPR_TI_DXT3;
+        TexturePool[id].texN.flags or_eq MPR_TI_DXT3;
         break;
 
     case MAKEFOURCC('D', 'X', 'T', '5'):
@@ -739,6 +750,14 @@ void TextureBankClass::ReadImageDDS(DWORD id)
         TexturePool[id].tex.flags or_eq MPR_TI_2048;
         break;
 
+    case 4096:
+        TexturePool[id].tex.flags or_eq MPR_TI_4096;
+        break;
+
+    case 8192:
+        TexturePool[id].tex.flags or_eq MPR_TI_8192;
+        break;
+
     default:
         ShiAssert(false);
     }
@@ -758,20 +777,36 @@ void TextureBankClass::ReadImageDDS(DWORD id)
 
 void TextureBankClass::ReadImageDDSN(DWORD id)
 {
+    if (not g_bUseNormalMaps)
+        return;
+
     DDSURFACEDESC2 ddsd;
     DWORD dwSize, dwMagic;
     char szFile[256];
-    FILE *fp;
+    FILE *fp = NULL;
 
-    sprintf(szFile, "%s/%dN.dds", baseName, id);
-    fp = fopen(szFile, "rb");
+    if (g_bUseHdTextures)
+    {
+        sprintf(szFile, "%s_HD/%d_n.dds", baseName, id);
+        fp = fopen(szFile, "rb");
+        if (not fp)
+        {
+            sprintf(szFile, "%s_HD/%dN.dds", baseName, id);
+            fp = fopen(szFile, "rb");
+        }
+    }
+    if (not fp)
+    {
+        sprintf(szFile, "%s/%dN.dds", baseName, id);
+        fp = fopen(szFile, "rb");
+    }
 
     if (not fp)
     {
         return;
     }
 
-    TexturePool[id].texN.flags or_eq MPR_TI_DDS;
+    TexturePool[id].texN.flags = MPR_TI_DDS;
     TexturePool[id].texN.flags and_eq compl MPR_TI_PALETTE;
     TexturePool[id].texN.flags and_eq compl MPR_TI_INVALID;
 
@@ -815,7 +850,7 @@ void TextureBankClass::ReadImageDDSN(DWORD id)
         break;
 
     case MAKEFOURCC('D', 'X', 'T', '3'):
-        TexturePool[id].tex.flags or_eq MPR_TI_DXT3;
+        TexturePool[id].texN.flags or_eq MPR_TI_DXT3;
         break;
 
     case MAKEFOURCC('D', 'X', 'T', '5'):
@@ -858,6 +893,14 @@ void TextureBankClass::ReadImageDDSN(DWORD id)
 
     case 2048:
         TexturePool[id].texN.flags or_eq MPR_TI_2048;
+        break;
+
+    case 4096:
+        TexturePool[id].texN.flags or_eq MPR_TI_4096;
+        break;
+
+    case 8192:
+        TexturePool[id].texN.flags or_eq MPR_TI_8192;
         break;
 
     default:
@@ -906,6 +949,20 @@ DWORD_PTR TextureBankClass::GetHandle(
     return NULL;
 }
 
+DWORD_PTR TextureBankClass::GetNormalHandle(DWORD id)
+{
+    if (not g_bUseNormalMaps)
+        return NULL;
+
+    if (not IsValidIndex(id) or TexFlags[id].OnRelease)
+        return NULL;
+
+    if (TexturePool[id].texN.TexHandle())
+        return TexturePool[id].texN.TexHandle();
+
+    return NULL;
+}
+
 
 // RED - This function manages to load and create requested textures
 bool TextureBankClass::UpdateBank(void)
@@ -925,7 +982,10 @@ bool TextureBankClass::UpdateBank(void)
             // if not an order again, and no Referenced, release it
             if (not TexFlags[id].OnOrder and not TexturePool[id].refCount and
                 TexFlags[id].OnRelease)
+            {
                 TexturePool[id].tex.FreeAll();
+                TexturePool[id].texN.FreeAll();
+            }
 
             // clear flag, in any case
             TexFlags[id].OnRelease = false;
@@ -952,6 +1012,11 @@ bool TextureBankClass::UpdateBank(void)
             // if Texture not yet crated, crate it
             if (not TexturePool[id].tex.TexHandle())
                 TexturePool[id].tex.CreateTexture();
+
+            // Create companion normal-map GPU texture if loaded
+            if (g_bUseNormalMaps and TexturePool[id].texN.imageData and
+                not TexturePool[id].texN.TexHandle())
+                TexturePool[id].texN.CreateTexture();
 
             // clear flag, in any case
             TexFlags[id].OnOrder = false;

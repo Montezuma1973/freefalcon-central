@@ -24,6 +24,7 @@
 #define FF_NVG             (1u << 16)
 #define FF_FULLBRIGHT      (1u << 17)
 #define FF_BINDLESS        (1u << 19)
+#define FF_NORMALMAP       (1u << 20)
 
 struct Light
 {

@@ -1347,6 +1347,15 @@ void D3D12Renderer::SetFullBright(bool on)
 {
     m_fullBright = on;
 }
+void D3D12Renderer::SetNormalMapEnabled(bool on)
+{
+    unsigned nf = on ? (m_flags | FF_NORMALMAP) : (m_flags & ~FF_NORMALMAP);
+    if (nf != m_flags)
+    {
+        m_flags = nf;
+        m_dRender = true;
+    }
+}
 void D3D12Renderer::SetTexColorDiffuse(bool on)
 {
     m_texColorDiffuse = on;
@@ -1568,6 +1577,25 @@ bool D3D12Renderer::AllocIB(const unsigned short* src, unsigned icount,
     v->BufferLocation = m_pIbRing[f]->GetGPUVirtualAddress() + off;
     v->SizeInBytes = bytes;
     v->Format = DXGI_FORMAT_R16_UINT;
+    return true;
+}
+
+bool D3D12Renderer::AllocIB32(const unsigned int* src, unsigned icount,
+                              void* outIbv)
+{
+    unsigned f = m_curFrame;
+    if (f >= (unsigned)kFrames)
+        return false;
+    unsigned bytes = icount * (unsigned)sizeof(unsigned int);
+    unsigned off = AlignUp(m_ibOff[f], 16);
+    if (off + bytes > m_ibSize[f])
+        return false;
+    memcpy(m_pIbCpu[f] + off, src, bytes);
+    m_ibOff[f] = off + bytes;
+    D3D12_INDEX_BUFFER_VIEW* v = (D3D12_INDEX_BUFFER_VIEW*)outIbv;
+    v->BufferLocation = m_pIbRing[f]->GetGPUVirtualAddress() + off;
+    v->SizeInBytes = bytes;
+    v->Format = DXGI_FORMAT_R32_UINT;
     return true;
 }
 
@@ -3996,6 +4024,59 @@ void D3D12Renderer::DrawObjectIndexed(int primType, void* vbHandle, int stride,
     cl->IASetIndexBuffer(&ibv);
     cl->IASetPrimitiveTopology(TopoOf(primType));
     cl->DrawIndexedInstanced(indexCount, 1, 0, baseVertex, 0);
+}
+
+void* D3D12Renderer::CreateStaticVB(const void* data, int byteSize)
+{
+    if (!g_pD3D12TextureManager || !data || byteSize <= 0)
+        return 0;
+    return (void*)g_pD3D12TextureManager->CreateVertexBufferGPU(data,
+                                                                (unsigned)byteSize);
+}
+
+void D3D12Renderer::DestroyStaticVB(void* vbHandle)
+{
+    if (!vbHandle)
+        return;
+    ((ID3D12Resource*)vbHandle)->Release();
+}
+
+void D3D12Renderer::DrawObjectIndexed32(int primType, void* vbHandle,
+                                        int stride, int baseVertex,
+                                        const unsigned int* indices,
+                                        int indexCount)
+{
+    if (!vbHandle || !indices || indexCount <= 0)
+        return;
+    g_pD3D12Backend->EnsureFrameStarted();
+    g_bGpuDraw = true;
+    ID3D12GraphicsCommandList* cl = Cmd();
+    if (!cl)
+        return;
+
+    FlushConstants();
+    ID3D12PipelineState* pso =
+        GetPSO(1, m_blend, m_depthWrite, m_depthTest, TopoTypeOf(primType),
+               m_cull, m_bias);
+    if (!pso)
+        return;
+    cl->SetPipelineState(pso);
+    if (m_hudStencil)
+        cl->OMSetStencilRef(0x80);
+
+    ID3D12Resource* vb = (ID3D12Resource*)vbHandle;
+    D3D12_VERTEX_BUFFER_VIEW vbv;
+    vbv.BufferLocation = vb->GetGPUVirtualAddress();
+    vbv.SizeInBytes = (UINT)vb->GetDesc().Width;
+    vbv.StrideInBytes = (UINT)stride;
+    cl->IASetVertexBuffers(0, 1, &vbv);
+
+    D3D12_INDEX_BUFFER_VIEW ibv;
+    if (!AllocIB32(indices, (unsigned)indexCount, &ibv))
+        return;
+    cl->IASetIndexBuffer(&ibv);
+    cl->IASetPrimitiveTopology(TopoOf(primType));
+    cl->DrawIndexedInstanced((UINT)indexCount, 1, 0, baseVertex, 0);
 }
 
 void D3D12Renderer::DrawObjectStrip(int primType, void* vbHandle, int stride,

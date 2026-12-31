@@ -149,6 +149,13 @@ public:
     void DrawParticlesInstanced(const void* inst, int count, void* atlasSrv,
                                 int blendMode) override;
 
+    void SetNormalMapEnabled(bool on) override;
+    void* CreateStaticVB(const void* data, int byteSize) override;
+    void DestroyStaticVB(void* vbHandle) override;
+    void DrawObjectIndexed32(int primType, void* vbHandle, int stride,
+                             int baseVertex, const unsigned int* indices,
+                             int indexCount) override;
+
     // Artscout - 2026 (#104): the renderer's texture manager, exposed so devmgr can publish it as the global
     // g_pVulkanTextureManager (the engine's Tex.cpp creates engine textures through the same manager the renderer
     // samples). Valid after Init().

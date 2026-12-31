@@ -62,6 +62,9 @@ $manifest = [ordered]@{
     'registry/FreeFalcon6-registry.reg'          = "repo:tools/registry/FreeFalcon6-registry.reg"
     'registry/install-registry.bat'              = "repo:tools/registry/install-registry.bat"
 
+    'tools/models/upscale_dds.py'                = "repo:tools/models/upscale_dds.py"
+    'tools/models/export_dxm_to_glb.py'          = "repo:tools/models/export_dxm_to_glb.py"
+
     'README-PATCH.txt'                           = "repo:tools/patch/README-PATCH.txt"
     'THIRD-PARTY-NOTICES.txt'                    = "repo:tools/patch/THIRD-PARTY-NOTICES.txt"
     'licenses/FreeFalcon-BSD-2-Clause.md'        = "repo:LICENSE.md"
@@ -126,6 +129,7 @@ try {
     $zip = Join-Path $repo (Join-Path $OutDir "$Name.zip")
     if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip }
 
+    $ProgressPreference = 'SilentlyContinue'
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
 
     Write-Host "`n$Name.zip  (HEAD $head)`n"

@@ -75,6 +75,8 @@ enum FFFlags
         << 19, // Artscout - 2026 (#107): sample the base texture from the resident heap by the
     // per-vertex slot instead of t0. Set only by DrawTerrainMeshBindless; same bit and
     // meaning as FF_BINDLESS in the Vulkan shader.
+    FF_NORMALMAP =
+        1u << 20, // Tangent-space normal map bound on slot 1 (gTex1) for object shading.
 };
 
 // Coarse buckets the ~38 states collapse into. Each names a small set of D3D11

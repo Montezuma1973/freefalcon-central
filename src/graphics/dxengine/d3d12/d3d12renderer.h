@@ -234,6 +234,12 @@ public:
                            int indexCount);
     void DrawObjectStrip(int primType, void* vbHandle, int stride,
                          int startVertex, int vertexCount);
+    void SetNormalMapEnabled(bool on) override;
+    void* CreateStaticVB(const void* data, int byteSize) override;
+    void DestroyStaticVB(void* vbHandle) override;
+    void DrawObjectIndexed32(int primType, void* vbHandle, int stride,
+                             int baseVertex, const unsigned int* indices,
+                             int indexCount) override;
 
     // Artscout - 2026: #VFX Phase 1 -- GPU-instanced billboard particles. `inst` is an array of
     // `count` D3D12ParticleInstance (const void* on IRenderer to keep the D3D12 struct out of the
@@ -280,6 +286,8 @@ private:
                          void* outVbv); // #VFX per-instance stream (VB ring)
     bool AllocIB(const unsigned short* src, unsigned icount,
                  void* outIbv); // fill D3D12_INDEX_BUFFER_VIEW
+    bool AllocIB32(const unsigned int* src, unsigned icount,
+                   void* outIbv); // 32-bit index buffer view for glTF (.glb) meshes
     void MarkRenderDirty()
     {
         m_dRender = true;

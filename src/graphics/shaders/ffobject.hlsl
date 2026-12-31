@@ -37,6 +37,8 @@ struct VSOut
     [[vk::location(3)]] float3 spec  : TEXCOORD2;
     [[vk::location(4)]] float  fogF  : TEXCOORD3;
     [[vk::location(5)]] nointerpolation uint texIndex : TEXCOORD4;
+    [[vk::location(6)]] float3 wpos  : TEXCOORD5;
+    [[vk::location(7)]] float3 wnorm : TEXCOORD6;
 };
 
 // The VS writes one field more than the PS reads: PointSize is a builtin, takes
@@ -51,6 +53,8 @@ struct VSOutVs
     [[vk::location(3)]] float3 spec  : TEXCOORD2;
     [[vk::location(4)]] float  fogF  : TEXCOORD3;
     [[vk::location(5)]] nointerpolation uint texIndex : TEXCOORD4;
+    [[vk::location(6)]] float3 wpos  : TEXCOORD5;
+    [[vk::location(7)]] float3 wnorm : TEXCOORD6;
 };
 
 //============================== Vertex =======================================
@@ -147,6 +151,11 @@ VSOutVs VS_Object(VSIn i, uint viewId : SV_ViewID)
     o.uv1 = i.uv; // stage 1 shares coordinates (terrain day/night)
     o.spec = spec;
     o.texIndex = i.texIndex;
+    o.wpos = wp.xyz;
+    {
+        const float3 wn = mul(i.normal, (float3x3)gWorld);
+        o.wnorm = (dot(wn, wn) > 1e-8f) ? normalize(wn) : float3(0.0f, 0.0f, -1.0f);
+    }
     // Fog distance is clip.w: this engine's view forward axis is X, not view.z.
     o.fogF = Has(FF_FOG) ?
                  saturate((gFogParams.y - o.pos.w) /
@@ -209,11 +218,49 @@ float4 PS_Object(VSOut i) : SV_Target
 
         // Terrain day/night: the D3D7 stage 1 op is CURRENT ADD TEXTURE -- it
         // ADDS. A multiply here is what used to give a black ground.
-        if (Has(FF_TEXTURE1))
+        // Skip when FF_NORMALMAP is set (gTex1 holds a tangent-space normal map).
+        if (Has(FF_TEXTURE1) && !Has(FF_NORMALMAP))
             c.rgb += gTex1.Sample(gTex1Samp, i.uv1).rgb;
 
         if (Has(FF_MODULATE2X))
             c.rgb *= 2.0f;
+    }
+
+    // Tangent-space normal map relief + subtle per-pixel sheen (gTex1).
+    if (Has(FF_NORMALMAP) && Has(FF_LIGHTING) && !Has(FF_AFTERBURNER) &&
+        !Has(FF_EMISSIVE) && !Has(FF_FULLBRIGHT))
+    {
+        const float3 N = (dot(i.wnorm, i.wnorm) > 1e-8f)
+                             ? normalize(i.wnorm)
+                             : float3(0.0f, 0.0f, -1.0f);
+        const float3 dp1 = ddx(i.wpos);
+        const float3 dp2 = ddy(i.wpos);
+        const float2 duv1 = ddx(i.uv);
+        const float2 duv2 = ddy(i.uv);
+        const float3 dp2perp = cross(dp2, N);
+        const float3 dp1perp = cross(N, dp1);
+        const float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+        const float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+        const float invmax = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-8f));
+        const float3 nMap = gTex1.Sample(gTex1Samp, i.uv).xyz * 2.0f - 1.0f;
+        const float3 Np = normalize(T * (nMap.x * invmax) +
+                                    B * (nMap.y * invmax) +
+                                    N * max(nMap.z, 0.15f));
+        if (gNumLights.x > 0u)
+        {
+            const float3 Ls = (gLights[0].params.y < 0.5f)
+                                  ? -normalize(gLights[0].direction.xyz)
+                                  : normalize(gLights[0].position.xyz - i.wpos);
+            const float baseNdL = max(dot(N, Ls), 0.0f);
+            const float pertNdL = max(dot(Np, Ls), 0.0f);
+            const float relief = clamp(1.0f + (pertNdL - baseNdL) * 0.85f, 0.55f, 1.45f);
+            c.rgb *= relief;
+
+            const float3 V = normalize(gCamPos.xyz - i.wpos);
+            const float3 H = normalize(Ls + V);
+            const float sp = pow(max(dot(Np, H), 0.0f), 28.0f) * 0.14f;
+            c.rgb += gLights[0].color.rgb * sp;
+        }
     }
 
     // #49 afterburner: scale colour BY texture brightness, with time-animated

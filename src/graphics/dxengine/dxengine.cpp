@@ -4,6 +4,7 @@
 #include "../include/objectinstance.h"
 #include "dxdefines.h"
 #include "dxvbmanager.h"
+#include "glbmodel.h"
 #include "mmsystem.h"
 #include "../include/texbank.h"
 #ifndef DEBUG_ENGINE
@@ -228,7 +229,25 @@ VOID CDXEngine::SelectTexture(GLint texID)
     if (g_bUseGpu) // PHASE 4/#DX12: m_pDDS holds the GPU texture handle (D3D11 SRV or D3D12Texture*)
     {
         if (g_pRenderer)
+        {
             g_pRenderer->SetTexture(0, (struct ID3D11ShaderResourceView *)h);
+            DWORD_PTR nh = 0;
+            if (g_bUseNormalMaps && texID not_eq -1)
+            {
+                DWORD_PTR nBank = TheTextureBank.GetNormalHandle(texID);
+                if (nBank)
+                    nh = (DWORD_PTR)((TextureHandle *)nBank)->m_pDDS;
+            }
+            if (nh)
+            {
+                g_pRenderer->SetTexture(1, (struct ID3D11ShaderResourceView *)nh);
+                g_pRenderer->SetNormalMapEnabled(true);
+            }
+            else
+            {
+                g_pRenderer->SetNormalMapEnabled(false);
+            }
+        }
         return;
     }
     // #34 dead D3D7 SetTexture stages removed (D3D11 returns above)
@@ -1748,6 +1767,17 @@ void CDXEngine::FlushObjects(void)
         // Register each texture for the Model ( and load it if not available ) and setup local Textures List
         for (int a = 0; a < nTexsPerBank; a++)
             m_TexUsed[a] = *texOffset++;
+
+        // glTF 2.0 (.glb) sidecar override: if enabled and a matching .glb exists in
+        // terrdata/objects/models/, draw it with 32-bit indices and skip legacy DXM nodes.
+        if (g_bUseGpu && g_bUseGlbModels)
+        {
+            GlbModel *glb = TheGlbManager.FindOrLoad(objInst->id, LodID);
+            if (glb && TheGlbManager.Draw(glb, objInst, AppliedState,
+                                          (const uint32_t *)m_TexUsed,
+                                          nTexsPerBank, LightOwner))
+                continue;
+        }
 
         //////////////////////// ********* HERE STARTS THE REAL NODES PARSING ***** ///////////////////////////////////
         //                                                                                                           //
