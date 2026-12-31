@@ -170,6 +170,8 @@ void ImageBuffer::Cleanup(void)
     // command buffer may still reference the view), so this is safe mid-frame.
     if (m_pVulkanRTT)
     {
+        if (g_pVulkanBackend)
+            g_pVulkanBackend->ReleaseRttTarget(m_pVulkanRTT);
         if (g_pVulkanTextureManager)
             g_pVulkanTextureManager->Destroy((VulkanTexture *)m_pVulkanRTT);
         m_pVulkanRTT = NULL;
@@ -735,6 +737,15 @@ void ImageBuffer::UnbindD3D12RenderTarget()
 void ImageBuffer::BlitRttTo565(unsigned short *dst, int dstStridePix,
                                int dstHeightPix, int x, int y, int w, int h)
 {
+    extern bool g_bUseVulkan;
+    extern VulkanBackend *g_pVulkanBackend;
+    if (g_bUseVulkan && g_pVulkanBackend && dst && m_pVulkanRTT)
+    {
+        g_pVulkanBackend->ReadbackRttTo565(m_pVulkanRTT, width, height, dst,
+                                           dstStridePix, dstHeightPix, x, y, w,
+                                           h);
+        return;
+    }
     extern bool g_bUseD3D12;
     // Artscout - 2026: #DX12 A5 -- read back the D3D12 off-screen RTT (deferred: this call converts the
     // PREVIOUS frame's copy into dst and records THIS frame's copy; 1-frame latent, no mid-frame GPU stall).

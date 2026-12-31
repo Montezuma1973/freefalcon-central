@@ -175,6 +175,13 @@ public:
     // Both handles are VulkanTexture*; src must be SHADER_READ (after UnbindSceneRtt), dst ends SHADER_READ.
     bool CopyRtt(void* srcTexHandle, void* dstTexHandle, int srcW, int srcH,
                  int dstW, int dstH);
+    // Read back a [x,y,w,h] sub-rect of an off-screen RTT (layout SHADER_READ after UnbindSceneRtt)
+    // and convert BGRA8/RGBA8 into a CPU RGB565 UI surface (ACMI, TacRef, Recon, Loadout 3D viewers).
+    void ReadbackRttTo565(void* vulkanTexHandle, int srcW, int srcH,
+                          unsigned short* dst, int dstStridePix,
+                          int dstHeightPix, int x, int y, int w, int h);
+    // Evict a destroyed RTT texture's cached VkFramebuffer before its VkImageView is freed.
+    void ReleaseRttTarget(void* vulkanTexHandle);
     void
     WaitRttConsumed(); // #107 PERF: block until pending RTT submits finish (call before a reader's submit)
     void

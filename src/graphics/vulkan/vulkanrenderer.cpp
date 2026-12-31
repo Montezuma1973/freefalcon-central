@@ -1222,8 +1222,6 @@ static bool EnsureObjectPipe(VulkanRenderer::Impl* m)
 {
     if (m->objVs && m->objFs)
         return true;
-    if (!m->backend->GetSceneRenderPass())
-        return false; // scene target not created yet (EnsureSceneTarget)
     m->objVs = m->LoadShader(FFSHADER_OBJECT_VS);
     m->objFs = m->LoadShader(FFSHADER_OBJECT_PS);
     if (!m->objVs || !m->objFs)
@@ -3351,7 +3349,14 @@ static VkPipeline EnsureMeshPipeline(VulkanRenderer::Impl* m, int cbBytes)
     if (!m->device || !m->backend)
         return VK_NULL_HANDLE;
 
-    VkRenderPass rp = (VkRenderPass)m->backend->GetSceneRenderPass();
+    const bool menu = m->backend->IsMenuActive();
+    const bool rtt = !menu && m->backend->IsRttActive();
+    const bool tail = !menu && !rtt && m->backend->IsTailActive();
+    VkRenderPass rp =
+        rtt  ? (VkRenderPass)m->backend->RttRenderPass() :
+        tail ? (VkRenderPass)m->backend->TailRenderPass() :
+        menu ? (VkRenderPass)m->backend->MenuRenderPass() :
+               (VkRenderPass)m->backend->GetSceneRenderPass();
     if (rp == VK_NULL_HANDLE)
         return VK_NULL_HANDLE;
 
@@ -3577,12 +3582,34 @@ void VulkanRenderer::DrawTerrainMeshShader(const void* constants,
 {
     if (!constants || constantBytes <= 0 || chunkCount <= 0)
         return;
-    if (m->clipPostImg == VK_NULL_HANDLE || !m->curCmd)
+    if (m->clipPostImg == VK_NULL_HANDLE)
+        return;
+    if (!m->curCmd)
+        VkBeginScenePass(m);
+    if (!m->curCmd)
+        return;
+    // Do not sample clipmap images until at least one layer has been uploaded and transitioned
+    // out of VK_IMAGE_LAYOUT_UNDEFINED by FlushTerrainClipmapUploads.
+    bool anyClipReady = false;
+    for (int l = 0; l < m->clipLevels; ++l)
+    {
+        if (m->clipLayerReady[l])
+        {
+            anyClipReady = true;
+            break;
+        }
+    }
+    if (!anyClipReady)
         return;
     VkPipeline meshPipe = EnsureMeshPipeline(m, constantBytes);
 
     if (meshPipe == VK_NULL_HANDLE)
         return;
+
+    // Re-assert the negative-height object viewport when drawing into an RTT (ACMI / sensor).
+    if (!m->backend->IsMenuActive() && m->backend->IsRttActive() &&
+        m->curCmd == (VkCommandBuffer)m->backend->FlatCommandBuffer())
+        AssertRttViewport(m, true);
 
     const uint32_t f = m->frame % kFrames;
     if (!m->meshUboMap[f])

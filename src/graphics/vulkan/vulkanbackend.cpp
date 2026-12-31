@@ -397,6 +397,14 @@ struct VulkanBackend::Impl
     VkCommandBuffer vrBlitCmd = VK_NULL_HANDLE;
     VkFence vrBlitFence = VK_NULL_HANDLE;
 
+    // Reusable readback staging resources for off-screen RTT -> CPU RGB565 (ACMI / C_3dViewer).
+    VkCommandBuffer rttRbCmd = VK_NULL_HANDLE;
+    VkFence rttRbFence = VK_NULL_HANDLE;
+    VkBuffer rttRbBuf = VK_NULL_HANDLE;
+    void* rttRbAlloc = nullptr;
+    void* rttRbMap = nullptr;
+    VkDeviceSize rttRbBytes = 0;
+
     // ---- RTT (HUD/MFD/DED render-target textures) -- see VulkanBackend::BindSceneRtt ----
     // RTT renders into a SEPARATE one-time command buffer (not interrupting the swapchain pass): BindSceneRtt begins
     // it + an RTT pass, the displays draw (FlatCommandBuffer() returns rttCmd while active), UnbindSceneRtt ends +
@@ -1898,6 +1906,24 @@ void VulkanBackend::Release()
         m->semImageAvail[i] = VK_NULL_HANDLE;
         m->fenceInFlight[i] = VK_NULL_HANDLE;
     }
+    if (m->rttRbFence)
+    {
+        vkDestroyFence(m->device, m->rttRbFence, nullptr);
+        m->rttRbFence = VK_NULL_HANDLE;
+    }
+    if (m->rttRbBuf)
+    {
+        vkDestroyBuffer(m->device, m->rttRbBuf, nullptr);
+        m->rttRbBuf = VK_NULL_HANDLE;
+    }
+    if (m->rttRbAlloc)
+    {
+        FF_VmaFree(m->rttRbAlloc);
+        m->rttRbAlloc = nullptr;
+    }
+    m->rttRbMap = nullptr;
+    m->rttRbBytes = 0;
+    m->rttRbCmd = VK_NULL_HANDLE; // freed with vrBlitPool below
     if (m->vrBlitFence)
     {
         vkDestroyFence(m->device, m->vrBlitFence, nullptr);
@@ -4641,6 +4667,9 @@ static bool EnsureRttDepth(VulkanBackend::Impl* m, int w, int h)
         FF_VmaFree((void*)m->rttDepthMem);
         m->rttDepthMem = VK_NULL_HANDLE;
     }
+    for (auto& kv : m->rttFbCache)
+        if (kv.second)
+            vkDestroyFramebuffer(m->device, kv.second, nullptr);
     m->rttFbCache
         .clear(); // framebuffers referenced the old depth view -> stale
     m->rttDepthW = w;
@@ -4775,6 +4804,15 @@ void VulkanBackend::BindSceneRtt(void* vulkanTexHandle, int w, int h,
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(m->rttCmd, &bi);
+
+    // Drain queued terrain clipmap uploads before opening the RTT render pass
+    // (transfers are illegal inside a render pass; menu 3D viewers like ACMI never call BeginSceneMultiview).
+    if (g_pRenderer)
+    {
+        VulkanRenderer* vr = static_cast<VulkanRenderer*>(g_pRenderer);
+        vr->FlushTerrainClipmapUploads((void*)m->rttCmd);
+    }
+
     VkClearValue clears[2];
     clears[0].color = {
         {0.0f, 0.0f, 0.0f,
@@ -5523,6 +5561,214 @@ bool VulkanBackend::CopyRtt(void* srcTexHandle, void* dstTexHandle, int srcW,
     }
     // async: the fence is waited at the TOP of the next CopyRtt (cmd reuse guard), not here.
     return true;
+}
+
+void VulkanBackend::ReadbackRttTo565(void* vulkanTexHandle, int srcW, int srcH,
+                                     unsigned short* dst, int dstStridePix,
+                                     int dstHeightPix, int x, int y, int w,
+                                     int h)
+{
+    if (!IsValid() || !vulkanTexHandle || !dst || srcW <= 0 || srcH <= 0 ||
+        dstStridePix <= 0 || dstHeightPix <= 0 || m->rttActive)
+        return;
+
+    VkImage src = (VkImage)(((const uint64_t*)vulkanTexHandle)[0]);
+    if (!src)
+        return;
+
+    int x0 = (x < 0) ? 0 : x;
+    int y0 = (y < 0) ? 0 : y;
+    int x1 = x + ((w > 0) ? w : srcW);
+    int y1 = y + ((h > 0) ? h : srcH);
+    if (x1 > srcW)
+        x1 = srcW;
+    if (y1 > srcH)
+        y1 = srcH;
+    if (x1 > dstStridePix)
+        x1 = dstStridePix;
+    if (y1 > dstHeightPix)
+        y1 = dstHeightPix;
+    const int copyW = x1 - x0;
+    const int copyH = y1 - y0;
+    if (copyW <= 0 || copyH <= 0)
+        return;
+
+    // Ensure the RTT render pass that just wrote `src` has finished (layout is SHADER_READ_ONLY_OPTIMAL).
+    WaitRttConsumed();
+
+    const VkDeviceSize needBytes =
+        (VkDeviceSize)copyW * (VkDeviceSize)copyH * 4ull;
+    if (!m->rttRbBuf || m->rttRbBytes < needBytes)
+    {
+        if (m->rttRbBuf)
+        {
+            vkDestroyBuffer(m->device, m->rttRbBuf, nullptr);
+            m->rttRbBuf = VK_NULL_HANDLE;
+        }
+        if (m->rttRbAlloc)
+        {
+            FF_VmaFree(m->rttRbAlloc);
+            m->rttRbAlloc = nullptr;
+        }
+        m->rttRbMap = nullptr;
+        m->rttRbBytes = 0;
+
+        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bci.size = needBytes;
+        bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(m->device, &bci, nullptr, &m->rttRbBuf) !=
+            VK_SUCCESS)
+        {
+            m->rttRbBuf = VK_NULL_HANDLE;
+            return;
+        }
+        if (not FF_VmaAllocReadbackMemory(m->rttRbBuf, &m->rttRbAlloc,
+                                          &m->rttRbMap) ||
+            !m->rttRbMap)
+        {
+            vkDestroyBuffer(m->device, m->rttRbBuf, nullptr);
+            m->rttRbBuf = VK_NULL_HANDLE;
+            if (m->rttRbAlloc)
+            {
+                FF_VmaFree(m->rttRbAlloc);
+                m->rttRbAlloc = nullptr;
+            }
+            m->rttRbMap = nullptr;
+            return;
+        }
+        m->rttRbBytes = needBytes;
+    }
+
+    if (m->rttRbCmd == VK_NULL_HANDLE)
+    {
+        VkCommandBufferAllocateInfo ai{
+            VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        ai.commandPool = m->vrBlitPool;
+        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ai.commandBufferCount = 1;
+        if (vkAllocateCommandBuffers(m->device, &ai, &m->rttRbCmd) !=
+            VK_SUCCESS)
+        {
+            m->rttRbCmd = VK_NULL_HANDLE;
+            return;
+        }
+        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+        if (vkCreateFence(m->device, &fi, nullptr, &m->rttRbFence) !=
+            VK_SUCCESS)
+        {
+            m->rttRbFence = VK_NULL_HANDLE;
+            return;
+        }
+    }
+
+    const uint64_t kWaitNs = 2000000000ull;
+    vkWaitForFences(m->device, 1, &m->rttRbFence, VK_TRUE, kWaitNs);
+    vkResetFences(m->device, 1, &m->rttRbFence);
+
+    VkCommandBuffer c = m->rttRbCmd;
+    vkResetCommandBuffer(c, 0);
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(c, &bi);
+
+    auto barrier = [&](VkImageLayout oldL, VkImageLayout newL, VkAccessFlags sa,
+                       VkAccessFlags da, VkPipelineStageFlags ss,
+                       VkPipelineStageFlags ds)
+    {
+        VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+        b.oldLayout = oldL;
+        b.newLayout = newL;
+        b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = src;
+        b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        b.srcAccessMask = sa;
+        b.dstAccessMask = da;
+        vkCmdPipelineBarrier(c, ss, ds, 0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+
+    barrier(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+            VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT);
+
+    VkBufferImageCopy cp{};
+    cp.bufferOffset = 0;
+    cp.bufferRowLength = 0;
+    cp.bufferImageHeight = 0;
+    cp.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    cp.imageOffset = {x0, y0, 0};
+    cp.imageExtent = {(uint32_t)copyW, (uint32_t)copyH, 1};
+    vkCmdCopyImageToBuffer(c, src, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           m->rttRbBuf, 1, &cp);
+
+    barrier(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+
+    vkEndCommandBuffer(c);
+
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &c;
+    {
+        std::lock_guard<std::mutex> _qlk(g_vkQueueMutex);
+        vkQueueSubmit(m->queue, 1, &si, m->rttRbFence);
+    }
+    if (vkWaitForFences(m->device, 1, &m->rttRbFence, VK_TRUE, kWaitNs) !=
+        VK_SUCCESS)
+        return;
+
+    const bool isBgra = (m->scFormat == VK_FORMAT_B8G8R8A8_UNORM ||
+                         m->scFormat == VK_FORMAT_B8G8R8A8_SRGB);
+    const uint8_t* base = (const uint8_t*)m->rttRbMap;
+    for (int row = 0; row < copyH; ++row)
+    {
+        const uint8_t* s = base + (size_t)row * (size_t)copyW * 4u;
+        unsigned short* d =
+            dst + (size_t)(y0 + row) * (size_t)dstStridePix + x0;
+        if (isBgra)
+        {
+            for (int col = 0; col < copyW; ++col)
+            {
+                const uint8_t b = s[0], g = s[1], r = s[2];
+                *d++ = (unsigned short)(((r >> 3) << 11) | ((g >> 2) << 5) |
+                                        (b >> 3));
+                s += 4;
+            }
+        }
+        else
+        {
+            for (int col = 0; col < copyW; ++col)
+            {
+                const uint8_t r = s[0], g = s[1], b = s[2];
+                *d++ = (unsigned short)(((r >> 3) << 11) | ((g >> 2) << 5) |
+                                        (b >> 3));
+                s += 4;
+            }
+        }
+    }
+}
+
+void VulkanBackend::ReleaseRttTarget(void* vulkanTexHandle)
+{
+    if (!IsValid() || !vulkanTexHandle)
+        return;
+    WaitRttConsumed();
+    VkImageView colorView =
+        (VkImageView)(((const uint64_t*)vulkanTexHandle)[2]);
+    if (!colorView)
+        return;
+    auto it = m->rttFbCache.find(colorView);
+    if (it != m->rttFbCache.end())
+    {
+        if (it->second)
+            vkDestroyFramebuffer(m->device, it->second, nullptr);
+        m->rttFbCache.erase(it);
+    }
 }
 
 void VulkanBackend::BindBackBufferRTV()
