@@ -450,6 +450,7 @@ static void DrawNodeRecursive(GlbModel *model, int nodeIdx,
             else
             {
                 g_pRenderer->SetNormalMapEnabled(false);
+                g_pRenderer->SetTexture(1, nullptr);
             }
 
             g_pRenderer->SetMaterialColor(prim.baseColor[0], prim.baseColor[1],
@@ -1007,6 +1008,7 @@ bool GlbModelManager::Draw(GlbModel *model, ObjectInstance *objInst,
                           nTexBankIds, lightOwner);
     }
     g_pRenderer->SetNormalMapEnabled(false);
+    g_pRenderer->SetTexture(1, nullptr);
     g_pRenderer->SetMaterialColor(1.0f, 1.0f, 1.0f, 1.0f);
     return true;
 }

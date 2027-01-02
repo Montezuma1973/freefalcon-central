@@ -1349,6 +1349,8 @@ void D3D12Renderer::SetFullBright(bool on)
 }
 void D3D12Renderer::SetNormalMapEnabled(bool on)
 {
+    if (!on && (m_flags & FF_NORMALMAP))
+        SetTexture(1, nullptr);
     unsigned nf = on ? (m_flags | FF_NORMALMAP) : (m_flags & ~FF_NORMALMAP);
     if (nf != m_flags)
     {
@@ -2509,6 +2511,12 @@ static D3D_PRIMITIVE_TOPOLOGY TopoOf(int primType)
 
 void D3D12Renderer::BeginScreenPass()
 {
+    if (m_flags & FF_NORMALMAP)
+    {
+        m_flags &= ~FF_NORMALMAP;
+        SetTexture(1, nullptr);
+        m_dRender = true;
+    }
     m_pass = 0;
     m_cull = 0;
     m_bias = 0;
@@ -2520,6 +2528,7 @@ void D3D12Renderer::BeginScreenPass()
 
 void D3D12Renderer::BeginObjectPass()
 {
+    SetTexture(1, nullptr);
     m_pass = 1;
     m_cull = 0;
     m_bias = 1; // #16 object depth-bias toward camera

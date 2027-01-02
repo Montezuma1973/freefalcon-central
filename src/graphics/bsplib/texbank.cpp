@@ -927,7 +927,7 @@ void TextureBankClass::RestoreTexturePool()
         TexturePool[i].fileOffset = TempTexturePool[i].fileOffset;
         TexturePool[i].fileSize = TempTexturePool[i].fileSize;
         TexturePool[i].tex = TempTexturePool[i].tex;
-        TexturePool[i].texN = TempTexturePool[i].tex;
+        TexturePool[i].texN = Texture();
         TexturePool[i].palID = TempTexturePool[i].palID;
         TexturePool[i].refCount = TempTexturePool[i].refCount;
     }

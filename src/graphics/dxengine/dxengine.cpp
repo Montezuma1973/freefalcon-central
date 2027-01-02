@@ -246,6 +246,7 @@ VOID CDXEngine::SelectTexture(GLint texID)
             else
             {
                 g_pRenderer->SetNormalMapEnabled(false);
+                g_pRenderer->SetTexture(1, nullptr);
             }
         }
         return;

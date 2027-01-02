@@ -1989,6 +1989,11 @@ void VulkanRenderer::SetFullBright(bool on)
 }
 void VulkanRenderer::SetNormalMapEnabled(bool on)
 {
+    if (!on && m->normalMap)
+    {
+        m->boundTex[1] = nullptr;
+        m->stateFlags &= ~FF_TEXTURE1;
+    }
     m->normalMap = on;
 }
 void VulkanRenderer::SetTexColorDiffuse(bool on)
@@ -2046,6 +2051,12 @@ static void PurgePipelinesIfScenePassChanged(VulkanRenderer::Impl* m)
 // D3D12 does not have the problem because it has ONE command list and simply keeps the scene RTV bound.
 void VulkanRenderer::BeginScreenPass()
 {
+    if (m->normalMap)
+    {
+        m->normalMap = false;
+        m->boundTex[1] = nullptr;
+        m->stateFlags &= ~FF_TEXTURE1;
+    }
     SyncFrame(
         m); // recycles the rings only if the backend actually moved to a new frame
     PurgePipelinesIfScenePassChanged(m);
@@ -2207,6 +2218,8 @@ void VulkanRenderer::BeginObjectPass()
     m->inObjectPass = true;
     m->drawLit = true;
     m->normalMap = false;
+    m->boundTex[1] = nullptr;
+    m->stateFlags &= ~FF_TEXTURE1;
     m->blend = BLEND_OPAQUE;
     m->depthWrite = true;
     m->depthTest = true;
@@ -2687,7 +2700,15 @@ static void RecordObjectDraw(VulkanRenderer::Impl* m, VkPipeline pipe,
     if (m->fullBright)
         gf |= FF_FULLBRIGHT;
     if (m->normalMap && m->boundTex[1])
+    {
         gf |= FF_NORMALMAP;
+        gf &= ~FF_TEXTURE1;
+    }
+    else if (m->inObjectPass)
+    {
+        // 3D objects never use terrain day/night additive stage 1; prevent any stale slot-1 bleed.
+        gf &= ~FF_TEXTURE1;
+    }
     if (m->fogEnd > m->fogStart && !m->cockpitPass && !m->skyNoFog)
         gf |=
             FF_FOG; // fog world/terrain, never the cockpit interior or the sky dome
